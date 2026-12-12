@@ -22,6 +22,7 @@ import androidx.compose.material3.Card
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -33,6 +34,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import com.wifitracker.app.data.AppUsage
@@ -53,6 +55,8 @@ internal fun DailyWifiUsageChart(
     selectedDayStart: Long,
     isLoading: Boolean,
     onSelectDay: (Long) -> Unit,
+    weekStartMillis: Long? = null,
+    onSelectWeek: ((Long) -> Unit)? = null,
     appPackageKey: String? = null,
     title: String = "This week"
 ) {
@@ -81,6 +85,12 @@ internal fun DailyWifiUsageChart(
                 if (isLoading) {
                     CircularProgressIndicator(modifier = Modifier.size(18.dp), strokeWidth = 2.dp)
                 }
+            }
+            if (weekStartMillis != null && onSelectWeek != null) {
+                WeekHistoryNavigation(
+                    weekStartMillis = weekStartMillis,
+                    onSelectWeek = onSelectWeek
+                )
             }
             if (chartValues.isEmpty()) {
                 Text(
@@ -156,6 +166,36 @@ internal fun DailyWifiUsageChart(
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
             }
+        }
+    }
+}
+
+@Composable
+private fun WeekHistoryNavigation(
+    weekStartMillis: Long,
+    onSelectWeek: (Long) -> Unit
+) {
+    val currentWeekStartMillis = startOfWeekMillis()
+    Row(
+        modifier = Modifier.fillMaxWidth(),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.SpaceBetween
+    ) {
+        TextButton(onClick = { onSelectWeek(shiftWeekStartMillis(weekStartMillis, -1)) }) {
+            Text("‹ Previous")
+        }
+        Text(
+            text = formatWeekRange(weekStartMillis),
+            modifier = Modifier.weight(1f),
+            textAlign = TextAlign.Center,
+            style = MaterialTheme.typography.labelLarge,
+            fontWeight = FontWeight.Medium
+        )
+        TextButton(
+            enabled = weekStartMillis < currentWeekStartMillis,
+            onClick = { onSelectWeek(shiftWeekStartMillis(weekStartMillis, 1)) }
+        ) {
+            Text("Next ›")
         }
     }
 }
@@ -321,6 +361,7 @@ private fun UsageShareBar(label: String, bytes: Long, totalBytes: Long, barColor
 internal fun AppUsageHistoryScreen(
     app: AppUsage,
     initialDayStart: Long,
+    initialWeekStartMillis: Long,
     initialMonthStart: Long,
     modifier: Modifier = Modifier
 ) {
@@ -329,14 +370,25 @@ internal fun AppUsageHistoryScreen(
     var dailyUsage by remember(app.packageName) { mutableStateOf(emptyList<DailyWifiUsage>()) }
     var monthlyUsage by remember(app.packageName) { mutableStateOf(emptyList<MonthlyWifiUsage>()) }
     var selectedDayStart by remember(app.packageName) { mutableStateOf(initialDayStart) }
+    var selectedWeekStartMillis by remember(app.packageName) { mutableStateOf(initialWeekStartMillis) }
     var selectedMonthStart by remember(app.packageName) { mutableStateOf(initialMonthStart) }
     var isLoadingDaily by remember(app.packageName) { mutableStateOf(false) }
     var isLoadingMonthly by remember(app.packageName) { mutableStateOf(false) }
 
-    LaunchedEffect(app.packageName) {
+    LaunchedEffect(app.packageName, selectedWeekStartMillis) {
         isLoadingDaily = true
         try {
-            dailyUsage = withContext(Dispatchers.IO) { repository.getCurrentWeekWifiUsage() }
+            val week = withContext(Dispatchers.IO) {
+                repository.getWifiUsageForWeek(selectedWeekStartMillis)
+            }
+            dailyUsage = week
+            if (week.none { it.dayStartMillis == selectedDayStart }) {
+                selectedDayStart = if (selectedWeekStartMillis == startOfWeekMillis()) {
+                    startOfTodayMillis()
+                } else {
+                    selectedWeekStartMillis
+                }
+            }
         } catch (cancelled: CancellationException) {
             throw cancelled
         } catch (_: Exception) {
@@ -377,7 +429,7 @@ internal fun AppUsageHistoryScreen(
             iconPackageNames = app.iconPackageNames
         )
         Text(
-            text = "This week's Wi-Fi data on ${formatDay(selectedDayStart)}",
+            text = "Wi-Fi data on ${formatDay(selectedDayStart)}",
             style = MaterialTheme.typography.titleMedium,
             fontWeight = FontWeight.SemiBold
         )
@@ -392,8 +444,17 @@ internal fun AppUsageHistoryScreen(
             selectedDayStart = selectedDayStart,
             isLoading = isLoadingDaily,
             onSelectDay = { selectedDayStart = it },
+            weekStartMillis = selectedWeekStartMillis,
+            onSelectWeek = { weekStart ->
+                selectedWeekStartMillis = weekStart
+                selectedDayStart = if (weekStart == startOfWeekMillis()) {
+                    startOfTodayMillis()
+                } else {
+                    weekStart
+                }
+            },
             appPackageKey = app.packageName,
-            title = "Daily Wi-Fi usage · this week"
+            title = "Daily app Wi-Fi usage"
         )
         MonthlyWifiUsageChart(
             monthlyUsage = monthlyUsage,
@@ -423,6 +484,27 @@ internal fun startOfTodayMillis(): Long = Calendar.getInstance().apply {
     set(Calendar.MILLISECOND, 0)
 }.timeInMillis
 
+internal fun startOfWeekMillis(timeMillis: Long = System.currentTimeMillis()): Long =
+    Calendar.getInstance().apply {
+        timeInMillis = timeMillis
+        set(Calendar.HOUR_OF_DAY, 0)
+        set(Calendar.MINUTE, 0)
+        set(Calendar.SECOND, 0)
+        set(Calendar.MILLISECOND, 0)
+        set(Calendar.DAY_OF_WEEK, firstDayOfWeek)
+    }.timeInMillis
+
+internal fun shiftWeekStartMillis(weekStartMillis: Long, weeks: Int): Long =
+    Calendar.getInstance().apply {
+        timeInMillis = weekStartMillis
+        add(Calendar.DAY_OF_MONTH, weeks * 7)
+        set(Calendar.HOUR_OF_DAY, 0)
+        set(Calendar.MINUTE, 0)
+        set(Calendar.SECOND, 0)
+        set(Calendar.MILLISECOND, 0)
+        set(Calendar.DAY_OF_WEEK, firstDayOfWeek)
+    }.timeInMillis
+
 internal fun startOfMonthMillis(): Long = Calendar.getInstance().apply {
     set(Calendar.DAY_OF_MONTH, 1)
     set(Calendar.HOUR_OF_DAY, 0)
@@ -436,6 +518,18 @@ internal fun formatDay(timeMillis: Long): String =
 
 internal fun formatMonth(timeMillis: Long): String =
     SimpleDateFormat("MMMM yyyy", Locale.getDefault()).format(Date(timeMillis))
+
+internal fun formatWeekRange(weekStartMillis: Long): String {
+    val start = Calendar.getInstance().apply { timeInMillis = weekStartMillis }
+    val end = (start.clone() as Calendar).apply { add(Calendar.DAY_OF_MONTH, 6) }
+    val locale = Locale.getDefault()
+    val startDay = SimpleDateFormat("MMM d", locale).format(Date(start.timeInMillis))
+    val endDay = SimpleDateFormat("MMM d", locale).format(Date(end.timeInMillis))
+    val startYear = SimpleDateFormat("yyyy", locale).format(Date(start.timeInMillis))
+    val endYear = SimpleDateFormat("yyyy", locale).format(Date(end.timeInMillis))
+    return if (startYear == endYear) "$startDay – $endDay, $endYear"
+    else "$startDay, $startYear – $endDay, $endYear"
+}
 
 private fun formatBytesCompact(bytes: Long): String = when {
     bytes >= 1024L * 1024L * 1024L -> "%.1fG".format(bytes / (1024.0 * 1024 * 1024))

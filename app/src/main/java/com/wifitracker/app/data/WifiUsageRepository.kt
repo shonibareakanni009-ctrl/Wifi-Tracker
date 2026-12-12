@@ -88,6 +88,20 @@ class WifiUsageRepository(private val context: Context) {
         return getWifiUsageReport(start.timeInMillis, minOf(end.timeInMillis, System.currentTimeMillis()))
     }
 
+    /** Returns a report for one selected local calendar week. */
+    fun getWifiUsageReportForWeek(weekStartMillis: Long): WifiUsageReport {
+        val start = Calendar.getInstance().apply {
+            timeInMillis = weekStartMillis
+            set(Calendar.HOUR_OF_DAY, 0)
+            set(Calendar.MINUTE, 0)
+            set(Calendar.SECOND, 0)
+            set(Calendar.MILLISECOND, 0)
+            set(Calendar.DAY_OF_WEEK, firstDayOfWeek)
+        }
+        val end = (start.clone() as Calendar).apply { add(Calendar.DAY_OF_MONTH, 7) }
+        return getWifiUsageReport(start.timeInMillis, minOf(end.timeInMillis, System.currentTimeMillis()))
+    }
+
     /**
      * Loads month totals from the user's December 2025 phone-flash baseline through this month.
      * Android may not retain all older network buckets, so an unavailable result is preserved.
@@ -289,10 +303,10 @@ class WifiUsageRepository(private val context: Context) {
     }
 
     /**
-     * Reads one report per calendar day for the current local week. Android's historical network
-     * statistics remain the source of truth; days beyond today are returned as empty future days.
+     * Reads one report per day for the requested local week. Android's retained network statistics
+     * remain the source of truth; future days in the current week are returned as empty days.
      */
-    fun getCurrentWeekWifiUsage(): List<DailyWifiUsage> {
+    fun getWifiUsageForWeek(weekStartMillis: Long): List<DailyWifiUsage> {
         val now = System.currentTimeMillis()
         val today = Calendar.getInstance().apply {
             timeInMillis = now
@@ -302,9 +316,14 @@ class WifiUsageRepository(private val context: Context) {
             set(Calendar.MILLISECOND, 0)
         }
         val todayStart = today.timeInMillis
-        today.set(Calendar.DAY_OF_WEEK, today.firstDayOfWeek)
-        val weekStart = today.timeInMillis
-        val dayCursor = Calendar.getInstance().apply { timeInMillis = weekStart }
+        val dayCursor = Calendar.getInstance().apply {
+            timeInMillis = weekStartMillis
+            set(Calendar.HOUR_OF_DAY, 0)
+            set(Calendar.MINUTE, 0)
+            set(Calendar.SECOND, 0)
+            set(Calendar.MILLISECOND, 0)
+            set(Calendar.DAY_OF_WEEK, firstDayOfWeek)
+        }
         val result = mutableListOf<DailyWifiUsage>()
 
         repeat(7) {
@@ -327,6 +346,17 @@ class WifiUsageRepository(private val context: Context) {
             dayCursor.add(Calendar.DAY_OF_MONTH, 1)
         }
         return result
+    }
+
+    /** Reads the current local calendar week. */
+    fun getCurrentWeekWifiUsage(): List<DailyWifiUsage> {
+        val now = Calendar.getInstance()
+        now.set(Calendar.HOUR_OF_DAY, 0)
+        now.set(Calendar.MINUTE, 0)
+        now.set(Calendar.SECOND, 0)
+        now.set(Calendar.MILLISECOND, 0)
+        now.set(Calendar.DAY_OF_WEEK, now.firstDayOfWeek)
+        return getWifiUsageForWeek(now.timeInMillis)
     }
 
     /**

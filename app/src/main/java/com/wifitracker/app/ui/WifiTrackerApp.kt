@@ -66,6 +66,7 @@ fun WifiTrackerApp(
     var showSettings by remember { mutableStateOf(false) }
     var selectedApp by remember { mutableStateOf<AppUsage?>(null) }
     var selectedDayStart by remember { mutableStateOf(startOfTodayMillis()) }
+    var selectedWeekStartMillis by remember { mutableStateOf(startOfWeekMillis()) }
     var selectedMonthStart by remember { mutableStateOf(startOfMonthMillis()) }
     var dailyUsage by remember { mutableStateOf(emptyList<DailyWifiUsage>()) }
     var monthlyUsage by remember { mutableStateOf(emptyList<MonthlyWifiUsage>()) }
@@ -86,6 +87,7 @@ fun WifiTrackerApp(
     var usageReport by remember { mutableStateOf<WifiUsageReport?>(null) }
     var usageReportPeriod by remember { mutableStateOf<UsagePeriod?>(null) }
     var usageReportMonthStart by remember { mutableStateOf<Long?>(null) }
+    var usageReportWeekStart by remember { mutableStateOf<Long?>(null) }
     var isRefreshing by remember { mutableStateOf(false) }
     val coroutineScope = rememberCoroutineScope()
     val selectedDayReport = dailyUsage
@@ -93,18 +95,27 @@ fun WifiTrackerApp(
         ?.report
     val displayedUsageReport = usageReport.takeIf {
         usageReportPeriod == selectedPeriod &&
-            (selectedPeriod != UsagePeriod.MONTH || usageReportMonthStart == selectedMonthStart)
+            (selectedPeriod != UsagePeriod.MONTH || usageReportMonthStart == selectedMonthStart) &&
+            (selectedPeriod != UsagePeriod.WEEK || usageReportWeekStart == selectedWeekStartMillis)
     }
 
-    suspend fun refreshUsage(period: UsagePeriod, monthStartMillis: Long = selectedMonthStart) {
+    suspend fun refreshUsage(
+        period: UsagePeriod,
+        monthStartMillis: Long = selectedMonthStart,
+        weekStartMillis: Long = selectedWeekStartMillis
+    ) {
         isRefreshing = true
         try {
             usageReport = withContext(Dispatchers.IO) {
-                if (period == UsagePeriod.MONTH) repository.getWifiUsageReportForMonth(monthStartMillis)
-                else repository.getWifiUsageReport(period)
+                when (period) {
+                    UsagePeriod.TODAY -> repository.getWifiUsageReport(period)
+                    UsagePeriod.WEEK -> repository.getWifiUsageReportForWeek(weekStartMillis)
+                    UsagePeriod.MONTH -> repository.getWifiUsageReportForMonth(monthStartMillis)
+                }
             }
             usageReportPeriod = period
             usageReportMonthStart = if (period == UsagePeriod.MONTH) monthStartMillis else null
+            usageReportWeekStart = if (period == UsagePeriod.WEEK) weekStartMillis else null
         } catch (cancelled: CancellationException) {
             throw cancelled
         } catch (_: Exception) {
@@ -116,6 +127,7 @@ fun WifiTrackerApp(
             )
             usageReportPeriod = period
             usageReportMonthStart = if (period == UsagePeriod.MONTH) monthStartMillis else null
+            usageReportWeekStart = if (period == UsagePeriod.WEEK) weekStartMillis else null
         } finally {
             isRefreshing = false
         }
@@ -168,7 +180,7 @@ fun WifiTrackerApp(
     }
 
     // Refresh totals on return to the app and once a minute while visible. No background polling.
-    LaunchedEffect(hasUsageAccess, isAppInForeground, selectedPeriod, selectedMonthStart) {
+    LaunchedEffect(hasUsageAccess, isAppInForeground, selectedPeriod, selectedMonthStart, selectedWeekStartMillis) {
         if (!hasUsageAccess) {
             usageReport = null
             isRefreshing = false
@@ -179,11 +191,16 @@ fun WifiTrackerApp(
             if (selectedPeriod != UsagePeriod.MONTH) {
                 isLoadingDailyUsage = true
                 try {
-                    dailyUsage = withContext(Dispatchers.IO) {
-                        repository.getCurrentWeekWifiUsage()
+                    val selectedWeek = withContext(Dispatchers.IO) {
+                        repository.getWifiUsageForWeek(selectedWeekStartMillis)
                     }
+                    dailyUsage = selectedWeek
                     if (dailyUsage.none { it.dayStartMillis == selectedDayStart }) {
-                        selectedDayStart = startOfTodayMillis()
+                        selectedDayStart = if (selectedWeekStartMillis == startOfWeekMillis()) {
+                            startOfTodayMillis()
+                        } else {
+                            selectedWeekStartMillis
+                        }
                     }
                 } catch (cancelled: CancellationException) {
                     throw cancelled
@@ -193,7 +210,7 @@ fun WifiTrackerApp(
                     isLoadingDailyUsage = false
                 }
             }
-            refreshUsage(selectedPeriod, selectedMonthStart)
+            refreshUsage(selectedPeriod, selectedMonthStart, selectedWeekStartMillis)
             delay(60_000)
         }
     }
@@ -231,7 +248,7 @@ fun WifiTrackerApp(
                         IconButton(enabled = !isRefreshing, onClick = {
                             if (hasUsageAccess) {
                                 coroutineScope.launch {
-                                    refreshUsage(selectedPeriod, selectedMonthStart)
+                                    refreshUsage(selectedPeriod, selectedMonthStart, selectedWeekStartMillis)
                                     if (selectedPeriod == UsagePeriod.MONTH) {
                                         isLoadingMonthlyUsage = true
                                         try {
@@ -245,7 +262,7 @@ fun WifiTrackerApp(
                                         isLoadingDailyUsage = true
                                         try {
                                             dailyUsage = withContext(Dispatchers.IO) {
-                                                repository.getCurrentWeekWifiUsage()
+                                                repository.getWifiUsageForWeek(selectedWeekStartMillis)
                                             }
                                         } finally {
                                             isLoadingDailyUsage = false
@@ -265,6 +282,7 @@ fun WifiTrackerApp(
             AppUsageHistoryScreen(
                 app = selectedApp!!,
                 initialDayStart = selectedDayStart,
+                initialWeekStartMillis = selectedWeekStartMillis,
                 initialMonthStart = selectedMonthStart,
                 modifier = Modifier.padding(padding)
             )
@@ -310,7 +328,13 @@ fun WifiTrackerApp(
                 item {
                     PeriodSelector(
                         selected = selectedPeriod,
-                        onSelect = { selectedPeriod = it }
+                        onSelect = { period ->
+                            selectedPeriod = period
+                            if (period == UsagePeriod.TODAY) {
+                                selectedWeekStartMillis = startOfWeekMillis()
+                                selectedDayStart = startOfTodayMillis()
+                            }
+                        }
                     )
                 }
 
@@ -318,7 +342,8 @@ fun WifiTrackerApp(
                     TotalUsageCard(
                         period = selectedPeriod,
                         report = displayedUsageReport,
-                        isLoading = isRefreshing,
+                        isLoading = isRefreshing || isLoadingDailyUsage,
+                        weekStartMillis = selectedWeekStartMillis,
                         monthStartMillis = selectedMonthStart
                     )
                 }
@@ -382,7 +407,20 @@ fun WifiTrackerApp(
                             selectedDayStart = selectedDayStart,
                             isLoading = isLoadingDailyUsage,
                             onSelectDay = { selectedDayStart = it },
-                            title = "Daily usage · this week"
+                            weekStartMillis = selectedWeekStartMillis.takeIf {
+                                selectedPeriod == UsagePeriod.WEEK
+                            },
+                            onSelectWeek = if (selectedPeriod == UsagePeriod.WEEK) {
+                                { weekStart ->
+                                    selectedWeekStartMillis = weekStart
+                                    selectedDayStart = if (weekStart == startOfWeekMillis()) {
+                                        startOfTodayMillis()
+                                    } else {
+                                        weekStart
+                                    }
+                                }
+                            } else null,
+                            title = "Daily Wi-Fi usage"
                         )
                     }
                     item {
@@ -596,6 +634,7 @@ fun TotalUsageCard(
     period: UsagePeriod,
     report: WifiUsageReport?,
     isLoading: Boolean,
+    weekStartMillis: Long = startOfWeekMillis(),
     monthStartMillis: Long = startOfMonthMillis()
 ) {
     Card(
@@ -611,7 +650,7 @@ fun TotalUsageCard(
             Text(
                 text = when (period) {
                     UsagePeriod.TODAY -> "Today's Wi-Fi Usage"
-                    UsagePeriod.WEEK -> "This Week's Wi-Fi Usage"
+                    UsagePeriod.WEEK -> "Wi-Fi Usage · ${formatWeekRange(weekStartMillis)}"
                     UsagePeriod.MONTH -> "${formatMonth(monthStartMillis)} Wi-Fi Usage"
                 },
                 style = MaterialTheme.typography.titleMedium,

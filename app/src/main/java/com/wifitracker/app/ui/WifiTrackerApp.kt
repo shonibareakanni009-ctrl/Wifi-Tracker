@@ -432,15 +432,45 @@ fun WifiTrackerApp(
                             },
                             onSelectWeek = if (selectedPeriod == UsagePeriod.WEEK) {
                                 { weekStart ->
-                                    DebugLog.record("history.week.changed", screen = "main")
-                                    selectedWeekStartMillis = weekStart
-                                    selectedDayStart = if (weekStart == startOfWeekMillis()) {
-                                        startOfTodayMillis()
-                                    } else {
-                                        weekStart
+                                    if (weekStart >= earliestWeekStartMillis() &&
+                                        weekStart <= startOfWeekMillis()
+                                    ) {
+                                        DebugLog.record("history.week.changed", screen = "main")
+                                        selectedWeekStartMillis = weekStart
+                                        selectedDayStart = if (weekStart == startOfWeekMillis()) {
+                                            startOfTodayMillis()
+                                        } else {
+                                            weekStart
+                                        }
                                     }
                                 }
                             } else null,
+                            onSwipe = { direction ->
+                                if (selectedPeriod == UsagePeriod.WEEK) {
+                                    val weekStart = shiftWeekStartMillis(selectedWeekStartMillis, direction)
+                                    if (weekStart >= earliestWeekStartMillis() &&
+                                        weekStart <= startOfWeekMillis()
+                                    ) {
+                                        DebugLog.record("history.week.changed", screen = "main")
+                                        selectedWeekStartMillis = weekStart
+                                        selectedDayStart = if (weekStart == startOfWeekMillis()) {
+                                            startOfTodayMillis()
+                                        } else {
+                                            weekStart
+                                        }
+                                    }
+                                } else {
+                                    val dayStart = shiftDayStartMillis(selectedDayStart, direction)
+                                    if (dayStart >= earliestDayStartMillis() &&
+                                        dayStart <= startOfTodayMillis()
+                                    ) {
+                                        selectedDayStart = dayStart
+                                        selectedWeekStartMillis = startOfWeekMillis(dayStart)
+                                    }
+                                }
+                            },
+                            minimumSelectableDayStartMillis = if (selectedPeriod == UsagePeriod.TODAY)
+                                earliestDayStartMillis() else null,
                             title = "Daily Wi-Fi usage"
                         )
                     }

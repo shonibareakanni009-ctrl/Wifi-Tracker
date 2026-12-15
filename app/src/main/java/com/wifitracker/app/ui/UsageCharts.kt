@@ -2,6 +2,7 @@ package com.wifitracker.app.ui
 
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -28,12 +29,15 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
@@ -49,6 +53,7 @@ import java.text.SimpleDateFormat
 import java.util.Calendar
 import java.util.Date
 import java.util.Locale
+import kotlin.math.abs
 
 @Composable
 internal fun DailyWifiUsageChart(
@@ -58,10 +63,39 @@ internal fun DailyWifiUsageChart(
     onSelectDay: (Long) -> Unit,
     weekStartMillis: Long? = null,
     onSelectWeek: ((Long) -> Unit)? = null,
+    onSwipe: ((Int) -> Unit)? = null,
+    minimumSelectableDayStartMillis: Long? = null,
     appPackageKey: String? = null,
     title: String = "This week"
 ) {
     val todayStart = startOfTodayMillis()
+    val swipeThresholdPx = with(LocalDensity.current) { 56.dp.toPx() }
+    val latestOnSwipe by rememberUpdatedState(onSwipe)
+    val swipeModifier = if (onSwipe == null) Modifier else Modifier.pointerInput(
+        selectedDayStart,
+        weekStartMillis,
+        swipeThresholdPx
+    ) {
+        var horizontalDrag = 0f
+        detectHorizontalDragGestures(
+            onHorizontalDrag = { change, dragAmount ->
+                change.consume()
+                horizontalDrag += dragAmount
+            },
+            onDragEnd = {
+                if (abs(horizontalDrag) >= swipeThresholdPx) {
+                    val direction = if (horizontalDrag < 0f) 1 else -1
+                    DebugLog.record(
+                        if (direction > 0) "history.swipe.next" else "history.swipe.previous",
+                        screen = if (appPackageKey == null) "history" else "app_history"
+                    )
+                    latestOnSwipe?.invoke(direction)
+                }
+                horizontalDrag = 0f
+            },
+            onDragCancel = { horizontalDrag = 0f }
+        )
+    }
     val chartValues = dailyUsage.map { day ->
         val bytes = if (!day.report.isAvailable || day.dayStartMillis > todayStart) {
             null
@@ -105,7 +139,8 @@ internal fun DailyWifiUsageChart(
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .height(154.dp),
+                        .height(154.dp)
+                        .then(swipeModifier),
                     horizontalArrangement = Arrangement.spacedBy(4.dp),
                     verticalAlignment = Alignment.Bottom
                 ) {
@@ -113,7 +148,9 @@ internal fun DailyWifiUsageChart(
                         val fraction = if (bytes != null && maxBytes > 0L && bytes > 0L) {
                             (bytes.toDouble() / maxBytes.toDouble()).toFloat().coerceIn(0.035f, 1f)
                         } else 0f
-                        val canSelect = day.dayStartMillis <= todayStart
+                        val canSelect = day.dayStartMillis <= todayStart &&
+                            (minimumSelectableDayStartMillis == null ||
+                                day.dayStartMillis >= minimumSelectableDayStartMillis)
                         Column(
                             modifier = Modifier
                                 .weight(1f)
@@ -179,6 +216,15 @@ internal fun DailyWifiUsageChart(
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
+                if (onSwipe != null) {
+                    Text(
+                        text = if (weekStartMillis == null)
+                            "Swipe left or right to move between days (last 36 days); tap a bar to select a date."
+                        else "Swipe left or right to browse weeks (up to 52 weeks); tap a bar to select a day.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
             }
         }
     }
@@ -190,15 +236,19 @@ private fun WeekHistoryNavigation(
     onSelectWeek: (Long) -> Unit
 ) {
     val currentWeekStartMillis = startOfWeekMillis()
+    val earliestWeek = earliestWeekStartMillis()
     Row(
         modifier = Modifier.fillMaxWidth(),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.SpaceBetween
     ) {
-        TextButton(onClick = {
-            DebugLog.record("history.week.previous", screen = "history")
-            onSelectWeek(shiftWeekStartMillis(weekStartMillis, -1))
-        }) {
+        TextButton(
+            enabled = weekStartMillis > earliestWeek,
+            onClick = {
+                DebugLog.record("history.week.previous", screen = "history")
+                onSelectWeek(shiftWeekStartMillis(weekStartMillis, -1))
+            }
+        ) {
             Text("‹ Previous")
         }
         Text(
@@ -476,14 +526,29 @@ internal fun AppUsageHistoryScreen(
             onSelectDay = { selectedDayStart = it },
             weekStartMillis = selectedWeekStartMillis,
             onSelectWeek = { weekStart ->
-                DebugLog.record("app_history.week.changed", screen = "app_history")
-                selectedWeekStartMillis = weekStart
-                selectedDayStart = if (weekStart == startOfWeekMillis()) {
-                    startOfTodayMillis()
-                } else {
-                    weekStart
+                if (weekStart >= earliestWeekStartMillis() && weekStart <= startOfWeekMillis()) {
+                    DebugLog.record("app_history.week.changed", screen = "app_history")
+                    selectedWeekStartMillis = weekStart
+                    selectedDayStart = if (weekStart == startOfWeekMillis()) {
+                        startOfTodayMillis()
+                    } else {
+                        weekStart
+                    }
                 }
             },
+            onSwipe = { direction ->
+                val weekStart = shiftWeekStartMillis(selectedWeekStartMillis, direction)
+                if (weekStart >= earliestWeekStartMillis() && weekStart <= startOfWeekMillis()) {
+                    DebugLog.record("app_history.week.changed", screen = "app_history")
+                    selectedWeekStartMillis = weekStart
+                    selectedDayStart = if (weekStart == startOfWeekMillis()) {
+                        startOfTodayMillis()
+                    } else {
+                        weekStart
+                    }
+                }
+            },
+            minimumSelectableDayStartMillis = earliestWeekStartMillis(),
             appPackageKey = app.packageName,
             title = "Daily app Wi-Fi usage"
         )
@@ -538,6 +603,22 @@ internal fun shiftWeekStartMillis(weekStartMillis: Long, weeks: Int): Long =
         set(Calendar.MILLISECOND, 0)
         set(Calendar.DAY_OF_WEEK, firstDayOfWeek)
     }.timeInMillis
+
+internal fun shiftDayStartMillis(dayStartMillis: Long, days: Int): Long =
+    Calendar.getInstance().apply {
+        timeInMillis = dayStartMillis
+        add(Calendar.DAY_OF_MONTH, days)
+        set(Calendar.HOUR_OF_DAY, 0)
+        set(Calendar.MINUTE, 0)
+        set(Calendar.SECOND, 0)
+        set(Calendar.MILLISECOND, 0)
+    }.timeInMillis
+
+internal fun earliestWeekStartMillis(): Long =
+    shiftWeekStartMillis(startOfWeekMillis(), -51)
+
+internal fun earliestDayStartMillis(): Long =
+    shiftDayStartMillis(startOfTodayMillis(), -35)
 
 internal fun startOfMonthMillis(): Long = Calendar.getInstance().apply {
     set(Calendar.DAY_OF_MONTH, 1)

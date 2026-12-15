@@ -1,5 +1,7 @@
 package com.wifitracker.app.widget
 
+import com.wifitracker.app.diagnostics.DebugLog
+
 import android.app.PendingIntent
 import android.appwidget.AppWidgetManager
 import android.content.ComponentName
@@ -42,7 +44,8 @@ class WidgetRefreshWorker(
             Result.success()
         } catch (cancelled: CancellationException) {
             throw cancelled
-        } catch (_: Exception) {
+        } catch (error: Exception) {
+            DebugLog.recordError("widget.refresh", error, screen = "widget")
             showUnavailable(ids, kind)
             Result.success()
         }

@@ -26,6 +26,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.core.graphics.drawable.toBitmap
 import com.wifitracker.app.data.AppUsage
+import com.wifitracker.app.diagnostics.DebugLog
 import com.wifitracker.app.data.DailyWifiUsage
 import com.wifitracker.app.data.MonthlyWifiUsage
 import com.wifitracker.app.data.UsagePeriod
@@ -104,6 +105,7 @@ fun WifiTrackerApp(
         weekStartMillis: Long = selectedWeekStartMillis
     ) {
         isRefreshing = true
+        DebugLog.record("usage_refresh.started period=${period.name.lowercase()}", screen = "main")
         try {
             usageReport = withContext(Dispatchers.IO) {
                 when (period) {
@@ -115,9 +117,11 @@ fun WifiTrackerApp(
             usageReportPeriod = period
             usageReportMonthStart = if (period == UsagePeriod.MONTH) monthStartMillis else null
             usageReportWeekStart = if (period == UsagePeriod.WEEK) weekStartMillis else null
+            DebugLog.record("usage_refresh.completed period=${period.name.lowercase()}", screen = "main")
         } catch (cancelled: CancellationException) {
             throw cancelled
-        } catch (_: Exception) {
+        } catch (error: Exception) {
+            DebugLog.recordError("usage_refresh", error, screen = "main")
             usageReport = WifiUsageReport(
                 totalBytes = 0L,
                 rows = emptyList(),
@@ -142,7 +146,8 @@ fun WifiTrackerApp(
                 }
             } catch (cancelled: CancellationException) {
                 throw cancelled
-            } catch (_: Exception) {
+            } catch (error: Exception) {
+                DebugLog.recordError("wifi_speed.sample", error, screen = "main")
                 speedSample = WifiSpeedSample(
                     0L,
                     0L,
@@ -150,12 +155,16 @@ fun WifiTrackerApp(
                     note = "Could not read Wi-Fi interface counters."
                 )
             }
-            currentSsid = if (hasWifiNamePermission) {
-                repository.getCurrentSsid()
-            } else {
-                "Allow Wi-Fi name access in Settings"
+            try {
+                currentSsid = if (hasWifiNamePermission) {
+                    repository.getCurrentSsid()
+                } else {
+                    "Allow Wi-Fi name access in Settings"
+                }
+                signalStrength = repository.getSignalStrength()
+            } catch (error: Exception) {
+                DebugLog.recordError("wifi_status.read", error, screen = "main")
             }
-            signalStrength = repository.getSignalStrength()
             delay(1000)
         }
     }
@@ -171,7 +180,8 @@ fun WifiTrackerApp(
             withContext(Dispatchers.IO) { repository.getWifiUsageMonthHistorySincePhoneFlash() }
         } catch (cancelled: CancellationException) {
             throw cancelled
-        } catch (_: Exception) {
+        } catch (error: Exception) {
+            DebugLog.recordError("monthly_history.load", error, screen = "main")
             emptyList()
         } finally {
             isLoadingMonthlyUsage = false
@@ -210,7 +220,8 @@ fun WifiTrackerApp(
                     }
                 } catch (cancelled: CancellationException) {
                     throw cancelled
-                } catch (_: Exception) {
+                } catch (error: Exception) {
+                    DebugLog.recordError("daily_history.load", error, screen = "main")
                     dailyUsage = emptyList()
                 } finally {
                     isLoadingDailyUsage = false
@@ -222,7 +233,13 @@ fun WifiTrackerApp(
     }
 
     BackHandler(enabled = selectedApp != null || showSettings) {
-        if (selectedApp != null) selectedApp = null else showSettings = false
+        if (selectedApp != null) {
+            DebugLog.record("app_history.closed", screen = "app_history")
+            selectedApp = null
+        } else {
+            DebugLog.record("settings.closed", screen = "settings")
+            showSettings = false
+        }
     }
 
     Scaffold(
@@ -237,7 +254,13 @@ fun WifiTrackerApp(
                 navigationIcon = {
                     if (showSettings || selectedApp != null) {
                         IconButton(onClick = {
-                            if (selectedApp != null) selectedApp = null else showSettings = false
+                            if (selectedApp != null) {
+                                DebugLog.record("app_history.closed", screen = "app_history")
+                                selectedApp = null
+                            } else {
+                                DebugLog.record("settings.closed", screen = "settings")
+                                showSettings = false
+                            }
                         }) {
                             Icon(Icons.Default.ArrowBack, contentDescription = "Back")
                         }
@@ -248,10 +271,14 @@ fun WifiTrackerApp(
                 ),
                 actions = {
                     if (!showSettings && selectedApp == null) {
-                        IconButton(onClick = { showSettings = true }) {
+                        IconButton(onClick = {
+                            DebugLog.record("settings.opened", screen = "main")
+                            showSettings = true
+                        }) {
                             Icon(Icons.Default.Settings, contentDescription = "Settings and network tools")
                         }
                         IconButton(enabled = !isRefreshing, onClick = {
+                            DebugLog.record("usage_refresh.requested", screen = "main")
                             if (hasUsageAccess) {
                                 manualRefreshRequest++
                             }
@@ -280,6 +307,7 @@ fun WifiTrackerApp(
                 onRequestNotificationPermission = onRequestNotificationPermission,
                 isAppInForeground = isAppInForeground,
                 onDefaultPeriodChanged = { period ->
+                    DebugLog.record("settings.default_period.changed period=${period.name.lowercase()}", screen = "settings")
                     defaultPeriod = period
                     selectedPeriod = period
                     settingsPreferences.edit()
@@ -314,6 +342,7 @@ fun WifiTrackerApp(
                     PeriodSelector(
                         selected = selectedPeriod,
                         onSelect = { period ->
+                            DebugLog.record("usage_period.changed period=${period.name.lowercase()}", screen = "main")
                             selectedPeriod = period
                             if (period == UsagePeriod.TODAY) {
                                 selectedWeekStartMillis = startOfWeekMillis()
@@ -339,7 +368,10 @@ fun WifiTrackerApp(
                             monthlyUsage = monthlyUsage,
                             selectedMonthStart = selectedMonthStart,
                             isLoading = isLoadingMonthlyUsage,
-                            onSelectMonth = { selectedMonthStart = it }
+                            onSelectMonth = {
+                                DebugLog.record("history.month.selected", screen = "main")
+                                selectedMonthStart = it
+                            }
                         )
                     }
                     item {
@@ -373,7 +405,10 @@ fun WifiTrackerApp(
                                     appName = app.appName,
                                     bytes = app.bytes,
                                     iconPackageNames = app.iconPackageNames,
-                                    onClick = { selectedApp = app }
+                                    onClick = {
+                                        DebugLog.record("app_history.opened", screen = "main")
+                                        selectedApp = app
+                                    }
                                 )
                             }
                         } else {
@@ -397,6 +432,7 @@ fun WifiTrackerApp(
                             },
                             onSelectWeek = if (selectedPeriod == UsagePeriod.WEEK) {
                                 { weekStart ->
+                                    DebugLog.record("history.week.changed", screen = "main")
                                     selectedWeekStartMillis = weekStart
                                     selectedDayStart = if (weekStart == startOfWeekMillis()) {
                                         startOfTodayMillis()
@@ -453,7 +489,10 @@ fun WifiTrackerApp(
                                 appName = app.appName,
                                 bytes = app.bytes,
                                 iconPackageNames = app.iconPackageNames,
-                                onClick = { selectedApp = app }
+                                onClick = {
+                                    DebugLog.record("app_history.opened", screen = "main")
+                                    selectedApp = app
+                                }
                             )
                         }
                     }

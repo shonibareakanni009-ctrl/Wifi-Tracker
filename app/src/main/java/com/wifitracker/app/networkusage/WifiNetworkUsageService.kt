@@ -22,6 +22,7 @@ import android.location.LocationManager
 import android.net.TrafficStats
 import androidx.core.app.NotificationCompat
 import androidx.core.content.ContextCompat
+import com.wifitracker.app.diagnostics.DebugLog
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
@@ -36,6 +37,7 @@ class WifiNetworkUsageService : Service() {
     private var lastPrunedDay: String? = null
     private var baseline: Sample? = null
     private var pendingDelta: PendingDelta? = null
+    private var lastSampleErrorType: String? = null
     private lateinit var database: WifiNetworkUsageDatabase
 
     override fun onCreate() {
@@ -48,6 +50,7 @@ class WifiNetworkUsageService : Service() {
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         when (intent?.action) {
             ACTION_STOP -> {
+                DebugLog.record("network_tracker.stopped", screen = "tracking")
                 setTracking(this, false)
                 scheduler?.shutdownNow()
                 scheduler = null
@@ -55,7 +58,7 @@ class WifiNetworkUsageService : Service() {
                 stopSelf(startId)
                 return START_NOT_STICKY
             }
-            ACTION_START -> Unit
+            ACTION_START -> DebugLog.record("network_tracker.service_start_received", screen = "tracking")
             null -> {
                 // START_STICKY restoration is allowed only if a prior explicit user start is persisted.
                 if (!WifiNetworkUsageStore(applicationContext).isTracking()) {
@@ -76,7 +79,8 @@ class WifiNetworkUsageService : Service() {
             setTracking(this, true)
             updateNotification(initialText)
             ensureSampler()
-        } catch (_: Exception) {
+        } catch (error: Exception) {
+            DebugLog.recordError("network_tracker.service_start", error, screen = "tracking")
             setTracking(this, false)
             stopForeground(STOP_FOREGROUND_REMOVE)
             stopSelf(startId)
@@ -125,6 +129,7 @@ class WifiNetworkUsageService : Service() {
                 updateNotification(waitingForSsidMessage())
                 return
             }
+            lastSampleErrorType = null
             val previous = baseline
             if (previous == null || previous.ssid != current.ssid || previous.interfaceName != current.interfaceName ||
                 current.rxBytes < previous.rxBytes || current.txBytes < previous.txBytes
@@ -141,10 +146,14 @@ class WifiNetworkUsageService : Service() {
                 // LocalDate uses the device's current timezone. A sample spanning midnight is
                 // assigned wholly to the day observed at this sample; the interval is approximate.
                 val sampleDay = SimpleDateFormat("yyyy-MM-dd", Locale.US).format(Date())
-                val stored = runCatching {
+                val storeResult = runCatching {
                     database.addDelta(current.ssid, sampleDay, rxDelta, txDelta)
-                }.isSuccess
+                }
+                val stored = storeResult.isSuccess
                 if (!stored) {
+                    storeResult.exceptionOrNull()?.let {
+                        DebugLog.recordError("network_tracker.store_sample", it, screen = "tracking")
+                    }
                     // Preserve the exact network/day/sample so a network change cannot discard it.
                     pendingDelta = PendingDelta(current.ssid, sampleDay, rxDelta, txDelta, current)
                     updateNotification("Storage unavailable; retrying Wi-Fi usage sample")
@@ -155,7 +164,11 @@ class WifiNetworkUsageService : Service() {
             }
             baseline = current
             updateNotification("Sampling Wi-Fi traffic locally (about every 15 seconds)")
-        } catch (_: Exception) {
+        } catch (error: Exception) {
+            if (lastSampleErrorType != error.javaClass.name) {
+                DebugLog.recordError("network_tracker.sample", error, screen = "tracking")
+                lastSampleErrorType = error.javaClass.name
+            }
             // Missing permissions, Wi-Fi changes, service/device quirks, or DB errors never crash the service.
             baseline = null
             updateNotification(waitingForSsidMessage())
@@ -164,10 +177,14 @@ class WifiNetworkUsageService : Service() {
 
     private fun retryPendingDelta(): Boolean {
         val pending = pendingDelta ?: return true
-        val stored = runCatching {
+        val storeResult = runCatching {
             database.addDelta(pending.ssid, pending.day, pending.rxBytes, pending.txBytes)
-        }.isSuccess
+        }
+        val stored = storeResult.isSuccess
         if (!stored) {
+            storeResult.exceptionOrNull()?.let {
+                DebugLog.recordError("network_tracker.retry_store", it, screen = "tracking")
+            }
             updateNotification("Storage unavailable; retrying Wi-Fi usage sample")
             return false
         }

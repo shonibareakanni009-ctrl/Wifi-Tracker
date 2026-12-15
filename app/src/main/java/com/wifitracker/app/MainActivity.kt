@@ -19,6 +19,7 @@ import androidx.compose.material3.Surface
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.ui.Modifier
 import androidx.core.content.ContextCompat
+import com.wifitracker.app.diagnostics.DebugLog
 import com.wifitracker.app.ui.WifiTrackerApp
 import com.wifitracker.app.ui.theme.WifiTrackerTheme
 import com.wifitracker.app.widget.WifiTrackerWidgetUpdater
@@ -33,16 +34,26 @@ class MainActivity : ComponentActivity() {
         ActivityResultContracts.RequestPermission()
     ) {
         wifiNamePermissionGranted.value = hasWifiNamePermission()
+        DebugLog.record(
+            if (wifiNamePermissionGranted.value) "permission.wifi_name.granted" else "permission.wifi_name.denied",
+            screen = "permissions"
+        )
     }
 
     private val notificationPermissionRequest = registerForActivityResult(
         ActivityResultContracts.RequestPermission()
     ) {
         notificationPermissionGranted.value = hasNotificationPermission()
+        DebugLog.record(
+            if (notificationPermissionGranted.value) "permission.notifications.granted" else "permission.notifications.denied",
+            screen = "permissions"
+        )
     }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        DebugLog.initialize(applicationContext)
+        DebugLog.record("activity.created", screen = "main")
         enableEdgeToEdge()
         usageAccessGranted.value = hasUsageAccessPermission()
         wifiNamePermissionGranted.value = hasWifiNamePermission()
@@ -69,6 +80,7 @@ class MainActivity : ComponentActivity() {
 
     override fun onResume() {
         super.onResume()
+        DebugLog.record("activity.resumed", screen = "main")
         refreshPermissionStates()
     }
 
@@ -78,18 +90,32 @@ class MainActivity : ComponentActivity() {
     }
 
     private fun refreshPermissionStates() {
-        usageAccessGranted.value = hasUsageAccessPermission()
-        wifiNamePermissionGranted.value = hasWifiNamePermission()
-        notificationPermissionGranted.value = hasNotificationPermission()
+        val usageGranted = hasUsageAccessPermission()
+        val wifiNameGranted = hasWifiNamePermission()
+        val notificationsGranted = hasNotificationPermission()
+        if (usageAccessGranted.value != usageGranted ||
+            wifiNamePermissionGranted.value != wifiNameGranted ||
+            notificationPermissionGranted.value != notificationsGranted
+        ) {
+            DebugLog.record(
+                "permission.state_changed usage=$usageGranted wifi_name=$wifiNameGranted notifications=$notificationsGranted",
+                screen = "permissions"
+            )
+        }
+        usageAccessGranted.value = usageGranted
+        wifiNamePermissionGranted.value = wifiNameGranted
+        notificationPermissionGranted.value = notificationsGranted
     }
 
     override fun onStart() {
         super.onStart()
+        DebugLog.record("activity.started", screen = "main")
         isAppInForeground.value = true
         WifiTrackerWidgetUpdater.refreshAll(this)
     }
 
     override fun onStop() {
+        DebugLog.record("activity.stopped", screen = "main")
         isAppInForeground.value = false
         super.onStop()
     }
@@ -105,6 +131,7 @@ class MainActivity : ComponentActivity() {
     }
 
     private fun openUsageAccessSettings() {
+        DebugLog.record("permission.usage_settings.opened", screen = "permissions")
         startActivity(Intent(Settings.ACTION_USAGE_ACCESS_SETTINGS))
     }
 
@@ -113,6 +140,7 @@ class MainActivity : ComponentActivity() {
             PackageManager.PERMISSION_GRANTED
 
     private fun requestWifiNamePermission() {
+        DebugLog.record("permission.wifi_name.requested", screen = "permissions")
         wifiNamePermissionRequest.launch(Manifest.permission.ACCESS_FINE_LOCATION)
     }
 
@@ -122,6 +150,7 @@ class MainActivity : ComponentActivity() {
 
     private fun requestNotificationPermission() {
         if (Build.VERSION.SDK_INT >= 33) {
+            DebugLog.record("permission.notifications.requested", screen = "permissions")
             notificationPermissionRequest.launch(Manifest.permission.POST_NOTIFICATIONS)
         } else {
             notificationPermissionGranted.value = true

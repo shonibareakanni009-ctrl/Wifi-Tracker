@@ -38,6 +38,7 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import com.wifitracker.app.data.AppUsage
+import com.wifitracker.app.diagnostics.DebugLog
 import com.wifitracker.app.data.DailyWifiUsage
 import com.wifitracker.app.data.MonthlyWifiUsage
 import com.wifitracker.app.data.WifiUsageRepository
@@ -117,7 +118,10 @@ internal fun DailyWifiUsageChart(
                             modifier = Modifier
                                 .weight(1f)
                                 .fillMaxHeight()
-                                .clickable(enabled = canSelect) { onSelectDay(day.dayStartMillis) },
+                                .clickable(enabled = canSelect) {
+                                    DebugLog.record("history.day.selected", screen = if (appPackageKey == null) "history" else "app_history")
+                                    onSelectDay(day.dayStartMillis)
+                                },
                             horizontalAlignment = Alignment.CenterHorizontally,
                             verticalArrangement = Arrangement.SpaceBetween
                         ) {
@@ -191,7 +195,10 @@ private fun WeekHistoryNavigation(
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.SpaceBetween
     ) {
-        TextButton(onClick = { onSelectWeek(shiftWeekStartMillis(weekStartMillis, -1)) }) {
+        TextButton(onClick = {
+            DebugLog.record("history.week.previous", screen = "history")
+            onSelectWeek(shiftWeekStartMillis(weekStartMillis, -1))
+        }) {
             Text("‹ Previous")
         }
         Text(
@@ -203,7 +210,10 @@ private fun WeekHistoryNavigation(
         )
         TextButton(
             enabled = weekStartMillis < currentWeekStartMillis,
-            onClick = { onSelectWeek(shiftWeekStartMillis(weekStartMillis, 1)) }
+            onClick = {
+                DebugLog.record("history.week.next", screen = "history")
+                onSelectWeek(shiftWeekStartMillis(weekStartMillis, 1))
+            }
         ) {
             Text("Next ›")
         }
@@ -250,7 +260,9 @@ internal fun MonthlyWifiUsageChart(
                         } else 0.025f
                         Column(
                             modifier = Modifier.width(58.dp).height(148.dp)
-                                .clickable(enabled = month.isAvailable) { onSelectMonth(month.monthStartMillis) },
+                                .clickable(enabled = month.isAvailable) {
+                                    onSelectMonth(month.monthStartMillis)
+                                },
                             horizontalAlignment = Alignment.CenterHorizontally,
                             verticalArrangement = Arrangement.SpaceBetween
                         ) {
@@ -401,7 +413,8 @@ internal fun AppUsageHistoryScreen(
             }
         } catch (cancelled: CancellationException) {
             throw cancelled
-        } catch (_: Exception) {
+        } catch (error: Exception) {
+            DebugLog.recordError("app_daily_history.load", error, screen = "app_history")
             dailyUsage = emptyList()
         } finally {
             isLoadingDaily = false
@@ -415,7 +428,8 @@ internal fun AppUsageHistoryScreen(
             }
         } catch (cancelled: CancellationException) {
             throw cancelled
-        } catch (_: Exception) {
+        } catch (error: Exception) {
+            DebugLog.recordError("app_monthly_history.load", error, screen = "app_history")
             monthlyUsage = emptyList()
         } finally {
             isLoadingMonthly = false
@@ -462,6 +476,7 @@ internal fun AppUsageHistoryScreen(
             onSelectDay = { selectedDayStart = it },
             weekStartMillis = selectedWeekStartMillis,
             onSelectWeek = { weekStart ->
+                DebugLog.record("app_history.week.changed", screen = "app_history")
                 selectedWeekStartMillis = weekStart
                 selectedDayStart = if (weekStart == startOfWeekMillis()) {
                     startOfTodayMillis()
@@ -476,7 +491,10 @@ internal fun AppUsageHistoryScreen(
             monthlyUsage = monthlyUsage,
             selectedMonthStart = selectedMonthStart,
             isLoading = isLoadingMonthly,
-            onSelectMonth = { selectedMonthStart = it },
+            onSelectMonth = {
+                DebugLog.record("app_history.month.selected", screen = "app_history")
+                selectedMonthStart = it
+            },
             title = "Monthly app history"
         )
         Text(

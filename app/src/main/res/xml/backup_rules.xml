@@ -4,5 +4,6 @@
     <exclude domain="database" path="wifi_network_usage.db-wal" />
     <exclude domain="database" path="wifi_network_usage.db-shm" />
     <exclude domain="database" path="wifi_network_usage.db-journal" />
+    <exclude domain="file" path="wifi-tracker-debug.log" />
     <exclude domain="sharedpref" path="wifi_network_usage_tracker.xml" />
 </full-backup-content>

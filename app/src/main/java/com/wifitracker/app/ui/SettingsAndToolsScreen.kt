@@ -1,6 +1,8 @@
 package com.wifitracker.app.ui
 
 import android.content.Intent
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import android.provider.Settings
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
@@ -29,6 +31,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
+import androidx.compose.material3.Switch
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -43,6 +46,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import com.wifitracker.app.data.InternetCheckResult
+import com.wifitracker.app.diagnostics.DebugLog
 import com.wifitracker.app.data.NetworkToolsRepository
 import com.wifitracker.app.data.UsagePeriod
 import com.wifitracker.app.data.WifiNetworkDetails
@@ -86,7 +90,8 @@ fun SettingsAndToolsScreen(
             }
         } catch (cancelled: CancellationException) {
             throw cancelled
-        } catch (_: Exception) {
+        } catch (error: Exception) {
+            DebugLog.recordError("wifi_details.refresh", error, screen = "settings")
             wifiDetails = WifiNetworkDetails()
         } finally {
             isRefreshingWifi = false
@@ -226,7 +231,10 @@ fun SettingsAndToolsScreen(
                     }
                 }
                 OutlinedButton(
-                    onClick = { scope.launch { refreshWifiDetails() } },
+                    onClick = {
+                    DebugLog.record("wifi_details.refresh_requested", screen = "settings")
+                    scope.launch { refreshWifiDetails() }
+                },
                     enabled = !isRefreshingWifi,
                     modifier = Modifier.fillMaxWidth()
                 ) {
@@ -275,10 +283,20 @@ fun SettingsAndToolsScreen(
                         scope.launch {
                             isCheckingInternet = true
                             internetResult = null
+                            DebugLog.record("network_check.started", screen = "settings")
                             try {
                                 internetResult = withContext(Dispatchers.IO) {
                                     repository.testInternetConnectivity()
                                 }
+                                DebugLog.record(
+                                    "network_check.completed reachable=${internetResult?.isReachable == true}",
+                                    screen = "settings"
+                                )
+                            } catch (cancelled: CancellationException) {
+                                throw cancelled
+                            } catch (error: Exception) {
+                                DebugLog.recordError("network_check", error, screen = "settings")
+                                internetResult = InternetCheckResult(false, null, "Check failed")
                             } finally {
                                 isCheckingInternet = false
                             }
@@ -348,10 +366,12 @@ fun SettingsAndToolsScreen(
                             isLookingUpDns = true
                             dnsResult = null
                             val requestedHost = hostname.trim()
+                            DebugLog.record("dns_lookup.started", screen = "settings")
                             try {
                                 val addresses = withContext(Dispatchers.IO) {
                                     repository.lookupDns(requestedHost)
                                 }
+                                DebugLog.record("dns_lookup.completed has_results=${addresses.isNotEmpty()}", screen = "settings")
                                 dnsResult = if (addresses.isNotEmpty()) {
                                     "Resolved: ${addresses.joinToString(", ")}"
                                 } else {
@@ -360,10 +380,13 @@ fun SettingsAndToolsScreen(
                             } catch (cancelled: CancellationException) {
                                 throw cancelled
                             } catch (unknownHost: UnknownHostException) {
+                                DebugLog.recordError("dns_lookup", unknownHost, screen = "settings")
                                 dnsResult = "No DNS result for $requestedHost. Check the name or connection."
                             } catch (error: IllegalArgumentException) {
-                                dnsResult = error.message ?: "Enter a valid hostname."
-                            } catch (_: Exception) {
+                                DebugLog.recordError("dns_lookup.input", error, screen = "settings")
+                                dnsResult = "Enter a valid hostname."
+                            } catch (error: Exception) {
+                                DebugLog.recordError("dns_lookup", error, screen = "settings")
                                 dnsResult = "DNS lookup failed. Check your connection and try again."
                             } finally {
                                 isLookingUpDns = false
@@ -384,8 +407,75 @@ fun SettingsAndToolsScreen(
                 }
             }
         }
+        DiagnosticsCard()
         ReleaseSigningHelpCard()
         Spacer(modifier = Modifier.height(8.dp))
+    }
+}
+
+@Composable
+private fun DiagnosticsCard() {
+    val context = androidx.compose.ui.platform.LocalContext.current
+    val scope = rememberCoroutineScope()
+    var enabled by remember { mutableStateOf(DebugLog.isEnabled()) }
+    var status by remember { mutableStateOf<String?>(null) }
+    val saveLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.CreateDocument("text/plain")
+    ) { uri ->
+        if (uri == null) {
+            DebugLog.record("diagnostics.export_cancelled", screen = "settings")
+            status = "Export cancelled."
+        } else {
+            scope.launch {
+                try {
+                    DebugLog.exportTo(context, uri)
+                    DebugLog.record("diagnostics.export_succeeded", screen = "settings")
+                    status = "Debug log saved to the location you selected."
+                } catch (cancelled: CancellationException) {
+                    throw cancelled
+                } catch (error: Exception) {
+                    DebugLog.recordError("diagnostics.export", error, screen = "settings")
+                    status = "Could not save the log. Please choose another location and try again."
+                }
+            }
+        }
+    }
+
+    Card(modifier = Modifier.fillMaxWidth()) {
+        Column(
+            modifier = Modifier.padding(16.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp)
+        ) {
+            Text("Debug logs", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
+            Text(
+                "Logs app screens and actions, permission outcomes, and error/crash details to this device only. It does not record Wi-Fi names, app names, addresses, traffic amounts, or text you enter. Nothing is uploaded; use Save debug log to choose a file location and share it yourself.",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Text("Record diagnostic events", modifier = Modifier.weight(1f))
+                Switch(
+                    checked = enabled,
+                    onCheckedChange = { value ->
+                        DebugLog.setEnabled(context, value)
+                        enabled = value
+                        status = if (value) "Logging enabled." else "Logging paused."
+                    }
+                )
+            }
+            OutlinedButton(
+                onClick = { saveLauncher.launch("wifi-tracker-debug.txt") },
+                modifier = Modifier.fillMaxWidth()
+            ) { Text("Save debug log") }
+            OutlinedButton(
+                onClick = {
+                    DebugLog.clear(context)
+                    status = "Debug log cleared."
+                },
+                modifier = Modifier.fillMaxWidth()
+            ) { Text("Clear debug log") }
+            status?.let { Text(it, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.primary) }
+        }
     }
 }
 
@@ -425,7 +515,10 @@ private fun NetworkUsageTrackingCard(
             }
             totals = snapshot.first
             isTracking = snapshot.second
-        } catch (_: Exception) {
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (error: Exception) {
+            DebugLog.recordError("network_tracker.refresh", error, screen = "settings")
             totals = emptyList()
             isTracking = false
         } finally {
@@ -514,6 +607,7 @@ private fun NetworkUsageTrackingCard(
             Button(
                 onClick = {
                     if (isTracking) {
+                        DebugLog.record("network_tracker.stop_requested", screen = "settings")
                         WifiNetworkUsageService.stopTracking(context)
                         isTracking = false
                         message = "Tracking stopped. Your saved local totals are kept."
@@ -523,12 +617,15 @@ private fun NetworkUsageTrackingCard(
                     } else if (!hasNotificationPermission) {
                         onRequestNotificationPermission()
                     } else {
+                        DebugLog.record("network_tracker.start_requested", screen = "settings")
                         runCatching { WifiNetworkUsageService.startTracking(context) }
                             .onSuccess {
+                                DebugLog.record("network_tracker.start_succeeded", screen = "settings")
                                 isTracking = true
                                 message = "Tracker started. It will wait until Wi-Fi and a readable network name are available."
                             }
-                            .onFailure {
+                            .onFailure { error ->
+                                DebugLog.recordError("network_tracker.start", error, screen = "settings")
                                 message = "Could not start the tracker. Check notification permission and try again."
                             }
                     }

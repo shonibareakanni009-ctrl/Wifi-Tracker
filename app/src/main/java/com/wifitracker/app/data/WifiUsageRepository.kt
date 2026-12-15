@@ -85,7 +85,11 @@ class WifiUsageRepository(private val context: Context) {
             set(Calendar.MILLISECOND, 0)
         }
         val end = (start.clone() as Calendar).apply { add(Calendar.MONTH, 1) }
-        return getWifiUsageReport(start.timeInMillis, minOf(end.timeInMillis, System.currentTimeMillis()))
+        val now = System.currentTimeMillis()
+        if (start.timeInMillis > now) {
+            return WifiUsageReport(0L, emptyList(), isAvailable = true, note = "No Wi-Fi usage is available for a future month.")
+        }
+        return getWifiUsageReport(start.timeInMillis, minOf(end.timeInMillis, now))
     }
 
     /** Returns a report for one selected local calendar week. */
@@ -99,7 +103,11 @@ class WifiUsageRepository(private val context: Context) {
             set(Calendar.DAY_OF_WEEK, firstDayOfWeek)
         }
         val end = (start.clone() as Calendar).apply { add(Calendar.DAY_OF_MONTH, 7) }
-        return getWifiUsageReport(start.timeInMillis, minOf(end.timeInMillis, System.currentTimeMillis()))
+        val now = System.currentTimeMillis()
+        if (start.timeInMillis > now) {
+            return WifiUsageReport(0L, emptyList(), isAvailable = true, note = "No Wi-Fi usage is available for a future week.")
+        }
+        return getWifiUsageReport(start.timeInMillis, minOf(end.timeInMillis, now))
     }
 
     /**
@@ -157,8 +165,16 @@ class WifiUsageRepository(private val context: Context) {
 
     /** Returns Wi-Fi usage for an explicit interval, using the same reconciled device/UID totals. */
     fun getWifiUsageReport(startTimeMillis: Long, endTimeMillis: Long): WifiUsageReport {
-        val start = startTimeMillis.coerceAtMost(endTimeMillis)
-        val end = endTimeMillis.coerceAtLeast(startTimeMillis)
+        if (startTimeMillis > endTimeMillis) {
+            return WifiUsageReport(
+                totalBytes = 0L,
+                rows = emptyList(),
+                isAvailable = false,
+                note = "The requested Wi-Fi usage interval is invalid."
+            )
+        }
+        val start = startTimeMillis
+        val end = endTimeMillis
 
         val deviceTotal = try {
             val bucket = networkStatsManager.querySummaryForDevice(
@@ -363,7 +379,10 @@ class WifiUsageRepository(private val context: Context) {
      * Samples byte counters for the currently connected Wi-Fi interface only (not cellular or
      * other interfaces). A distinct sample key keeps the screen and widget baselines independent.
      */
-    fun getCurrentWifiSpeeds(sampleKey: String = "screen"): WifiSpeedSample {
+    fun getCurrentWifiSpeeds(sampleKey: String = "screen"): WifiSpeedSample =
+        synchronized(SPEED_SAMPLE_LOCK) { getCurrentWifiSpeedsLocked(sampleKey) }
+
+    private fun getCurrentWifiSpeedsLocked(sampleKey: String): WifiSpeedSample {
         val prefs = context.getSharedPreferences("wifi_speed_samples", Context.MODE_PRIVATE)
         val key = sampleKey.replace(Regex("[^A-Za-z0-9_-]"), "_")
         val interfaceName = getWifiInterfaceName()
@@ -528,6 +547,10 @@ class WifiUsageRepository(private val context: Context) {
             }
         }
         return cal.timeInMillis to end
+    }
+
+    private companion object {
+        val SPEED_SAMPLE_LOCK = Any()
     }
 
 }

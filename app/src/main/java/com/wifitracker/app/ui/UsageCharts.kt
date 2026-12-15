@@ -60,16 +60,18 @@ internal fun DailyWifiUsageChart(
     appPackageKey: String? = null,
     title: String = "This week"
 ) {
+    val todayStart = startOfTodayMillis()
     val chartValues = dailyUsage.map { day ->
-        val bytes = if (appPackageKey == null) {
+        val bytes = if (!day.report.isAvailable || day.dayStartMillis > todayStart) {
+            null
+        } else if (appPackageKey == null) {
             day.report.totalBytes
         } else {
             day.report.rows.firstOrNull { it.packageName == appPackageKey }?.bytes ?: 0L
         }
         day to bytes
     }
-    val maxBytes = chartValues.maxOfOrNull { it.second } ?: 0L
-    val todayStart = startOfTodayMillis()
+    val maxBytes = chartValues.mapNotNull { it.second }.maxOrNull() ?: 0L
 
     Card(modifier = Modifier.fillMaxWidth()) {
         Column(
@@ -107,7 +109,7 @@ internal fun DailyWifiUsageChart(
                     verticalAlignment = Alignment.Bottom
                 ) {
                     chartValues.forEach { (day, bytes) ->
-                        val fraction = if (maxBytes > 0L && bytes > 0L) {
+                        val fraction = if (bytes != null && maxBytes > 0L && bytes > 0L) {
                             (bytes.toDouble() / maxBytes.toDouble()).toFloat().coerceIn(0.035f, 1f)
                         } else 0f
                         val canSelect = day.dayStartMillis <= todayStart
@@ -120,7 +122,11 @@ internal fun DailyWifiUsageChart(
                             verticalArrangement = Arrangement.SpaceBetween
                         ) {
                             Text(
-                                text = if (bytes > 0L) formatBytesCompact(bytes) else " ",
+                                text = when {
+                                    bytes == null -> "—"
+                                    bytes > 0L -> formatBytesCompact(bytes)
+                                    else -> "0 B"
+                                },
                                 style = MaterialTheme.typography.labelSmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                                 maxLines = 1
@@ -159,9 +165,13 @@ internal fun DailyWifiUsageChart(
                 }
                 val selectedBytes = chartValues.firstOrNull {
                     it.first.dayStartMillis == selectedDayStart
-                }?.second ?: 0L
+                }?.second
                 Text(
-                    text = "Selected: ${formatDay(selectedDayStart)} · ${formatBytes(selectedBytes)}",
+                    text = if (selectedBytes == null) {
+                        "Selected: ${formatDay(selectedDayStart)} · Unavailable"
+                    } else {
+                        "Selected: ${formatDay(selectedDayStart)} · ${formatBytes(selectedBytes)}"
+                    },
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
@@ -415,6 +425,11 @@ internal fun AppUsageHistoryScreen(
     val selectedDay = dailyUsage.firstOrNull { it.dayStartMillis == selectedDayStart }
     val selectedRow = selectedDay?.report?.rows?.firstOrNull { it.packageName == app.packageName }
     val selectedBytes = selectedRow?.bytes ?: 0L
+    val selectedUsageLabel = when {
+        selectedDay?.report?.isAvailable == true -> formatBytes(selectedBytes)
+        isLoadingDaily -> "Loading…"
+        else -> "Unavailable"
+    }
 
     Column(
         modifier = modifier
@@ -426,7 +441,8 @@ internal fun AppUsageHistoryScreen(
         AppUsageRow(
             appName = app.appName,
             bytes = selectedBytes,
-            iconPackageNames = app.iconPackageNames
+            iconPackageNames = app.iconPackageNames,
+            valueLabel = selectedUsageLabel
         )
         Text(
             text = "Wi-Fi data on ${formatDay(selectedDayStart)}",
@@ -434,7 +450,7 @@ internal fun AppUsageHistoryScreen(
             fontWeight = FontWeight.SemiBold
         )
         Text(
-            text = formatBytes(selectedBytes),
+            text = selectedUsageLabel,
             style = MaterialTheme.typography.displaySmall,
             color = MaterialTheme.colorScheme.primary,
             fontWeight = FontWeight.Bold

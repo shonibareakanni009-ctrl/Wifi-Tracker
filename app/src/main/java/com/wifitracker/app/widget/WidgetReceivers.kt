@@ -21,11 +21,21 @@ class DailyUsageWidgetReceiver : AppWidgetProvider() {
     override fun onUpdate(context: Context, appWidgetManager: AppWidgetManager, appWidgetIds: IntArray) {
         enqueueUpdate(context, appWidgetIds, WidgetRefreshWorker.KIND_USAGE, UsagePeriod.TODAY, goAsync())
     }
+
+    override fun onDisabled(context: Context) {
+        super.onDisabled(context)
+        cancelWidgetRefresh(context, WidgetRefreshWorker.KIND_USAGE, UsagePeriod.TODAY)
+    }
 }
 
 class WeeklyUsageWidgetReceiver : AppWidgetProvider() {
     override fun onUpdate(context: Context, appWidgetManager: AppWidgetManager, appWidgetIds: IntArray) {
         enqueueUpdate(context, appWidgetIds, WidgetRefreshWorker.KIND_USAGE, UsagePeriod.WEEK, goAsync())
+    }
+
+    override fun onDisabled(context: Context) {
+        super.onDisabled(context)
+        cancelWidgetRefresh(context, WidgetRefreshWorker.KIND_USAGE, UsagePeriod.WEEK)
     }
 }
 
@@ -33,11 +43,29 @@ class MonthlyUsageWidgetReceiver : AppWidgetProvider() {
     override fun onUpdate(context: Context, appWidgetManager: AppWidgetManager, appWidgetIds: IntArray) {
         enqueueUpdate(context, appWidgetIds, WidgetRefreshWorker.KIND_USAGE, UsagePeriod.MONTH, goAsync())
     }
+
+    override fun onDisabled(context: Context) {
+        super.onDisabled(context)
+        cancelWidgetRefresh(context, WidgetRefreshWorker.KIND_USAGE, UsagePeriod.MONTH)
+    }
 }
 
 class LiveSpeedWidgetReceiver : AppWidgetProvider() {
     override fun onUpdate(context: Context, appWidgetManager: AppWidgetManager, appWidgetIds: IntArray) {
         enqueueUpdate(context, appWidgetIds, WidgetRefreshWorker.KIND_SPEED, null, goAsync())
+    }
+
+    override fun onDisabled(context: Context) {
+        super.onDisabled(context)
+        cancelWidgetRefresh(context, WidgetRefreshWorker.KIND_SPEED, null)
+    }
+}
+
+private fun cancelWidgetRefresh(context: Context, kind: String, period: UsagePeriod?) {
+    runCatching {
+        val workManager = WorkManager.getInstance(context.applicationContext)
+        workManager.cancelUniqueWork(workName(kind, period))
+        workManager.cancelUniqueWork(periodicWorkName(kind, period))
     }
 }
 

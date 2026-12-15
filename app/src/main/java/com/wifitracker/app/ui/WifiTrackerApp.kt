@@ -34,7 +34,6 @@ import com.wifitracker.app.data.WifiUsageRepository
 import com.wifitracker.app.data.WifiUsageReport
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
-import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.CancellationException
 
@@ -89,7 +88,7 @@ fun WifiTrackerApp(
     var usageReportMonthStart by remember { mutableStateOf<Long?>(null) }
     var usageReportWeekStart by remember { mutableStateOf<Long?>(null) }
     var isRefreshing by remember { mutableStateOf(false) }
-    val coroutineScope = rememberCoroutineScope()
+    var manualRefreshRequest by remember { mutableIntStateOf(0) }
     val selectedDayReport = dailyUsage
         .firstOrNull { it.dayStartMillis == selectedDayStart }
         ?.report
@@ -162,7 +161,7 @@ fun WifiTrackerApp(
     }
 
     // The week view is daily; month history starts from the December 2025 phone-flash baseline.
-    LaunchedEffect(hasUsageAccess, isAppInForeground, selectedPeriod) {
+    LaunchedEffect(hasUsageAccess, isAppInForeground, selectedPeriod, manualRefreshRequest) {
         if (!hasUsageAccess || !isAppInForeground || selectedPeriod != UsagePeriod.MONTH) {
             monthlyUsage = emptyList()
             return@LaunchedEffect
@@ -180,7 +179,14 @@ fun WifiTrackerApp(
     }
 
     // Refresh totals on return to the app and once a minute while visible. No background polling.
-    LaunchedEffect(hasUsageAccess, isAppInForeground, selectedPeriod, selectedMonthStart, selectedWeekStartMillis) {
+    LaunchedEffect(
+        hasUsageAccess,
+        isAppInForeground,
+        selectedPeriod,
+        selectedMonthStart,
+        selectedWeekStartMillis,
+        manualRefreshRequest
+    ) {
         if (!hasUsageAccess) {
             usageReport = null
             isRefreshing = false
@@ -247,28 +253,7 @@ fun WifiTrackerApp(
                         }
                         IconButton(enabled = !isRefreshing, onClick = {
                             if (hasUsageAccess) {
-                                coroutineScope.launch {
-                                    refreshUsage(selectedPeriod, selectedMonthStart, selectedWeekStartMillis)
-                                    if (selectedPeriod == UsagePeriod.MONTH) {
-                                        isLoadingMonthlyUsage = true
-                                        try {
-                                            monthlyUsage = withContext(Dispatchers.IO) {
-                                                repository.getWifiUsageMonthHistorySincePhoneFlash()
-                                            }
-                                        } finally {
-                                            isLoadingMonthlyUsage = false
-                                        }
-                                    } else {
-                                        isLoadingDailyUsage = true
-                                        try {
-                                            dailyUsage = withContext(Dispatchers.IO) {
-                                                repository.getWifiUsageForWeek(selectedWeekStartMillis)
-                                            }
-                                        } finally {
-                                            isLoadingDailyUsage = false
-                                        }
-                                    }
-                                }
+                                manualRefreshRequest++
                             }
                         }) {
                             Icon(Icons.Default.Refresh, contentDescription = "Refresh")
@@ -691,7 +676,8 @@ fun AppUsageRow(
     appName: String,
     bytes: Long,
     iconPackageNames: List<String> = emptyList(),
-    onClick: (() -> Unit)? = null
+    onClick: (() -> Unit)? = null,
+    valueLabel: String? = null
 ) {
     Row(
         modifier = Modifier
@@ -712,7 +698,7 @@ fun AppUsageRow(
             style = MaterialTheme.typography.bodyLarge
         )
         Text(
-            text = formatBytes(bytes),
+            text = valueLabel ?: formatBytes(bytes),
             style = MaterialTheme.typography.bodyLarge,
             fontWeight = FontWeight.SemiBold,
             color = MaterialTheme.colorScheme.primary

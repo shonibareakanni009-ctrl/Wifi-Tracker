@@ -35,6 +35,7 @@ class WifiNetworkUsageService : Service() {
     private var lastNotificationText: String? = null
     private var lastPrunedDay: String? = null
     private var baseline: Sample? = null
+    private var pendingDelta: PendingDelta? = null
     private lateinit var database: WifiNetworkUsageDatabase
 
     override fun onCreate() {
@@ -116,6 +117,7 @@ class WifiNetworkUsageService : Service() {
     private fun sampleSafely() {
         try {
             pruneExpiredRowsOnceToday()
+            if (!retryPendingDelta()) return
             val current = readSample()
             if (current == null) {
                 // Force a fresh baseline after any period with no valid SSID/interface.
@@ -138,18 +140,18 @@ class WifiNetworkUsageService : Service() {
             if (rxDelta > 0L || txDelta > 0L) {
                 // LocalDate uses the device's current timezone. A sample spanning midnight is
                 // assigned wholly to the day observed at this sample; the interval is approximate.
+                val sampleDay = SimpleDateFormat("yyyy-MM-dd", Locale.US).format(Date())
                 val stored = runCatching {
-                    database.addDelta(
-                        current.ssid,
-                        SimpleDateFormat("yyyy-MM-dd", Locale.US).format(Date()),
-                        rxDelta,
-                        txDelta
-                    )
+                    database.addDelta(current.ssid, sampleDay, rxDelta, txDelta)
                 }.isSuccess
-                if (stored) {
-                    contentResolver.notifyChange(Uri.parse(WifiNetworkUsageStore.CONTENT_URI), null)
-                    contentResolver.notifyChange(Uri.parse(WifiNetworkUsageStore.DAILY_CONTENT_URI), null)
+                if (!stored) {
+                    // Preserve the exact network/day/sample so a network change cannot discard it.
+                    pendingDelta = PendingDelta(current.ssid, sampleDay, rxDelta, txDelta, current)
+                    updateNotification("Storage unavailable; retrying Wi-Fi usage sample")
+                    return
                 }
+                contentResolver.notifyChange(Uri.parse(WifiNetworkUsageStore.CONTENT_URI), null)
+                contentResolver.notifyChange(Uri.parse(WifiNetworkUsageStore.DAILY_CONTENT_URI), null)
             }
             baseline = current
             updateNotification("Sampling Wi-Fi traffic locally (about every 15 seconds)")
@@ -158,6 +160,23 @@ class WifiNetworkUsageService : Service() {
             baseline = null
             updateNotification(waitingForSsidMessage())
         }
+    }
+
+    private fun retryPendingDelta(): Boolean {
+        val pending = pendingDelta ?: return true
+        val stored = runCatching {
+            database.addDelta(pending.ssid, pending.day, pending.rxBytes, pending.txBytes)
+        }.isSuccess
+        if (!stored) {
+            updateNotification("Storage unavailable; retrying Wi-Fi usage sample")
+            return false
+        }
+
+        pendingDelta = null
+        baseline = pending.nextBaseline
+        contentResolver.notifyChange(Uri.parse(WifiNetworkUsageStore.CONTENT_URI), null)
+        contentResolver.notifyChange(Uri.parse(WifiNetworkUsageStore.DAILY_CONTENT_URI), null)
+        return true
     }
 
     private fun pruneExpiredRowsOnceToday() {
@@ -275,6 +294,14 @@ class WifiNetworkUsageService : Service() {
         val interfaceName: String,
         val rxBytes: Long,
         val txBytes: Long
+    )
+
+    private data class PendingDelta(
+        val ssid: String,
+        val day: String,
+        val rxBytes: Long,
+        val txBytes: Long,
+        val nextBaseline: Sample
     )
 
     companion object {

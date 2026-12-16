@@ -43,8 +43,9 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import com.wifitracker.app.data.AppUsage
 import com.wifitracker.app.diagnostics.DebugLog
-import com.wifitracker.app.data.DailyWifiUsage
-import com.wifitracker.app.data.MonthlyWifiUsage
+import com.wifitracker.app.data.DailyNetworkUsage
+import com.wifitracker.app.data.MonthlyNetworkUsage
+import com.wifitracker.app.data.UsageNetwork
 import com.wifitracker.app.data.WifiUsageRepository
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
@@ -56,8 +57,9 @@ import java.util.Locale
 import kotlin.math.abs
 
 @Composable
-internal fun DailyWifiUsageChart(
-    dailyUsage: List<DailyWifiUsage>,
+internal fun DailyNetworkUsageChart(
+    dailyUsage: List<DailyNetworkUsage>,
+    network: UsageNetwork,
     selectedDayStart: Long,
     isLoading: Boolean,
     onSelectDay: (Long) -> Unit,
@@ -131,7 +133,7 @@ internal fun DailyWifiUsageChart(
             }
             if (chartValues.isEmpty()) {
                 Text(
-                    if (isLoading) "Daily history is loading…" else "Daily Wi-Fi history is unavailable. Check Usage Access and try again.",
+                    if (isLoading) "Daily ${network.label} history is loading…" else "Daily ${network.label} history is unavailable. Check Usage Access and try again.",
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                     modifier = Modifier.padding(vertical = 24.dp)
                 )
@@ -271,12 +273,13 @@ private fun WeekHistoryNavigation(
 }
 
 @Composable
-internal fun MonthlyWifiUsageChart(
-    monthlyUsage: List<MonthlyWifiUsage>,
+internal fun MonthlyNetworkUsageChart(
+    monthlyUsage: List<MonthlyNetworkUsage>,
+    network: UsageNetwork,
     selectedMonthStart: Long,
     isLoading: Boolean,
     onSelectMonth: (Long) -> Unit,
-    title: String = "Monthly Wi-Fi history"
+    title: String = "Monthly network history"
 ) {
     val maxBytes = monthlyUsage.filter { it.isAvailable }.maxOfOrNull { it.totalBytes } ?: 0L
 
@@ -295,7 +298,7 @@ internal fun MonthlyWifiUsageChart(
             }
             if (monthlyUsage.isEmpty()) {
                 Text(
-                    if (isLoading) "Monthly history is loading…" else "Monthly Wi-Fi history is unavailable. Check Usage Access and refresh.",
+                    if (isLoading) "Monthly ${network.label} history is loading…" else "Monthly ${network.label} history is unavailable. Check Usage Access and refresh.",
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
             } else {
@@ -432,26 +435,27 @@ private fun UsageShareBar(label: String, bytes: Long, totalBytes: Long, barColor
 @Composable
 internal fun AppUsageHistoryScreen(
     app: AppUsage,
+    network: UsageNetwork,
     initialDayStart: Long,
     initialWeekStartMillis: Long,
     initialMonthStart: Long,
     modifier: Modifier = Modifier
 ) {
     val context = LocalContext.current
-    val repository = remember(app.packageName) { WifiUsageRepository(context) }
-    var dailyUsage by remember(app.packageName) { mutableStateOf(emptyList<DailyWifiUsage>()) }
-    var monthlyUsage by remember(app.packageName) { mutableStateOf(emptyList<MonthlyWifiUsage>()) }
-    var selectedDayStart by remember(app.packageName) { mutableStateOf(initialDayStart) }
-    var selectedWeekStartMillis by remember(app.packageName) { mutableStateOf(initialWeekStartMillis) }
-    var selectedMonthStart by remember(app.packageName) { mutableStateOf(initialMonthStart) }
-    var isLoadingDaily by remember(app.packageName) { mutableStateOf(false) }
-    var isLoadingMonthly by remember(app.packageName) { mutableStateOf(false) }
+    val repository = remember(app.packageName, network) { WifiUsageRepository(context) }
+    var dailyUsage by remember(app.packageName, network) { mutableStateOf(emptyList<DailyNetworkUsage>()) }
+    var monthlyUsage by remember(app.packageName, network) { mutableStateOf(emptyList<MonthlyNetworkUsage>()) }
+    var selectedDayStart by remember(app.packageName, network) { mutableStateOf(initialDayStart) }
+    var selectedWeekStartMillis by remember(app.packageName, network) { mutableStateOf(initialWeekStartMillis) }
+    var selectedMonthStart by remember(app.packageName, network) { mutableStateOf(initialMonthStart) }
+    var isLoadingDaily by remember(app.packageName, network) { mutableStateOf(false) }
+    var isLoadingMonthly by remember(app.packageName, network) { mutableStateOf(false) }
 
-    LaunchedEffect(app.packageName, selectedWeekStartMillis) {
+    LaunchedEffect(app.packageName, network, selectedWeekStartMillis) {
         isLoadingDaily = true
         try {
             val week = withContext(Dispatchers.IO) {
-                repository.getWifiUsageForWeek(selectedWeekStartMillis)
+                repository.getUsageForWeek(network, selectedWeekStartMillis)
             }
             dailyUsage = week
             if (week.none { it.dayStartMillis == selectedDayStart }) {
@@ -464,22 +468,22 @@ internal fun AppUsageHistoryScreen(
         } catch (cancelled: CancellationException) {
             throw cancelled
         } catch (error: Exception) {
-            DebugLog.recordError("app_daily_history.load", error, screen = "app_history")
+            DebugLog.recordError("app_daily_history.load network=${network.name.lowercase()}", error, screen = "app_history")
             dailyUsage = emptyList()
         } finally {
             isLoadingDaily = false
         }
     }
-    LaunchedEffect(app.packageName) {
+    LaunchedEffect(app.packageName, network) {
         isLoadingMonthly = true
         try {
             monthlyUsage = withContext(Dispatchers.IO) {
-                repository.getAppWifiUsageMonthHistorySincePhoneFlash(app.packageName)
+                repository.getAppUsageMonthHistorySincePhoneFlash(network, app.packageName)
             }
         } catch (cancelled: CancellationException) {
             throw cancelled
         } catch (error: Exception) {
-            DebugLog.recordError("app_monthly_history.load", error, screen = "app_history")
+            DebugLog.recordError("app_monthly_history.load network=${network.name.lowercase()}", error, screen = "app_history")
             monthlyUsage = emptyList()
         } finally {
             isLoadingMonthly = false
@@ -509,7 +513,7 @@ internal fun AppUsageHistoryScreen(
             valueLabel = selectedUsageLabel
         )
         Text(
-            text = "Wi-Fi data on ${formatDay(selectedDayStart)}",
+            text = "${network.label} data on ${formatDay(selectedDayStart)}",
             style = MaterialTheme.typography.titleMedium,
             fontWeight = FontWeight.SemiBold
         )
@@ -519,8 +523,9 @@ internal fun AppUsageHistoryScreen(
             color = MaterialTheme.colorScheme.primary,
             fontWeight = FontWeight.Bold
         )
-        DailyWifiUsageChart(
+        DailyNetworkUsageChart(
             dailyUsage = dailyUsage,
+            network = network,
             selectedDayStart = selectedDayStart,
             isLoading = isLoadingDaily,
             onSelectDay = { selectedDayStart = it },
@@ -550,25 +555,26 @@ internal fun AppUsageHistoryScreen(
             },
             minimumSelectableDayStartMillis = earliestWeekStartMillis(),
             appPackageKey = app.packageName,
-            title = "Daily app Wi-Fi usage"
+            title = "Daily app ${network.label} usage"
         )
-        MonthlyWifiUsageChart(
+        MonthlyNetworkUsageChart(
             monthlyUsage = monthlyUsage,
+            network = network,
             selectedMonthStart = selectedMonthStart,
             isLoading = isLoadingMonthly,
             onSelectMonth = {
                 DebugLog.record("app_history.month.selected", screen = "app_history")
                 selectedMonthStart = it
             },
-            title = "Monthly app history"
+            title = "Monthly app ${network.label} history"
         )
         Text(
-            "Swipe sideways and tap a month to view this app's Wi-Fi usage from December 2025 onward. Android only provides history it still retains; shared UIDs remain combined.",
+            "Swipe sideways and tap a month to view this app's ${network.label} usage from December 2025 onward. Android only provides history it still retains; shared UIDs remain combined.",
             style = MaterialTheme.typography.bodySmall,
             color = MaterialTheme.colorScheme.onSurfaceVariant
         )
         Text(
-            "Values are Wi-Fi data only. Per-app history may be unavailable if Android has discarded older network buckets.",
+            "Values show ${network.label} only. Per-app history may be unavailable if Android has discarded older network buckets.",
             style = MaterialTheme.typography.bodySmall,
             color = MaterialTheme.colorScheme.onSurfaceVariant
         )

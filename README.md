@@ -1,8 +1,8 @@
-# Wifi Tracker
+# Network Usage Tracker
 
-**Real-time & historical WiFi usage monitor for Android**
+**Historical Wi-Fi and mobile-data usage monitor for Android, with Wi-Fi live tools**
 
-Track how much WiFi data you use, which apps consume the most, see live speeds, and use home-screen widgets.
+Compare Wi-Fi and mobile-data totals and app usage. The live speed, SSID, signal, per-network tracking, and network-usage widgets remain Wi-Fi-specific.
 
 ## Features
 
@@ -12,14 +12,13 @@ Track how much WiFi data you use, which apps consume the most, see live speeds, 
 - Signal strength indicator
 
 ### Historical
-- Today / This Week / This Month totals
-- Per-app breakdown (which apps used the most WiFi data)
+- Select Wi-Fi or mobile data, then view today / week / month totals
+- Per-app and system breakdown, with matching transport-specific app history
+- Daily history with 36-day navigation, weekly history with up to 52 weeks of navigation, and monthly history from December 2025 when Android still retains the data
 
 ### Widgets
-- Daily usage widget
-- Weekly usage widget
-- Monthly usage widget
-- Live speed widget
+- Daily / weekly / monthly Wi-Fi usage widgets
+- Live Wi-Fi speed widget
 
 ### Other
 - Dark mode by default
@@ -36,7 +35,7 @@ You will be prompted on first launch.
 
 ### GitHub Actions
 Push to `main` or run the workflow manually.  
-Download the APK from **Actions → Artifacts** (`wifi-tracker-apk`).
+Download the APK from **Actions → Artifacts** (`network-usage-tracker-apk`).
 
 ### Local
 ```bash
@@ -45,13 +44,15 @@ Download the APK from **Actions → Artifacts** (`wifi-tracker-apk`).
 
 ## How it works
 
-- **Live speeds** → `TrafficStats` delta every second
-- **Historical totals + per-app** → `NetworkStatsManager` (requires Usage Access)
+- **Live Wi-Fi speeds** → `TrafficStats` delta every second
+- **Historical Wi-Fi + mobile totals and per-app usage** → `NetworkStatsManager` (requires Usage Access)
 - **SSID & signal** → `WifiManager`
 
 ## Notes
 
-- Per-SSID historical tracking is limited by Android. The app shows the current network with the selected period total as a practical view.
+- Mobile-data statistics use Android's all-mobile-network query; SIM subscriber IDs are not collected by the app.
+- Android can discard older network-statistics buckets. December 2025 is the user's phone-flash baseline, but records unavailable from Android cannot be recovered.
+- Per-SSID historical tracking is limited by Android. The app's optional background tracker records Wi-Fi activity only after it is started.
 - Widgets update when the system requests an update (or when you open the app).
 
 ## License

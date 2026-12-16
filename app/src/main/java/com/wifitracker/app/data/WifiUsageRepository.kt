@@ -20,6 +20,11 @@ enum class UsagePeriod {
     TODAY, WEEK, MONTH
 }
 
+enum class UsageNetwork(val label: String, val androidType: Int) {
+    WIFI("Wi-Fi", ConnectivityManager.TYPE_WIFI),
+    MOBILE("Mobile data", ConnectivityManager.TYPE_MOBILE)
+}
+
 data class AppUsage(
     /** A stable row key; shared UIDs may contain more than one package name. */
     val packageName: String,
@@ -29,23 +34,29 @@ data class AppUsage(
     val iconPackageNames: List<String> = emptyList()
 )
 
-data class WifiUsageReport(
+data class NetworkUsageReport(
     val totalBytes: Long,
     val rows: List<AppUsage>,
     val isAvailable: Boolean,
     val note: String? = null
 )
 
-data class DailyWifiUsage(
+typealias WifiUsageReport = NetworkUsageReport
+
+data class DailyNetworkUsage(
     val dayStartMillis: Long,
-    val report: WifiUsageReport
+    val report: NetworkUsageReport
 )
 
-data class MonthlyWifiUsage(
+typealias DailyWifiUsage = DailyNetworkUsage
+
+data class MonthlyNetworkUsage(
     val monthStartMillis: Long,
     val totalBytes: Long,
     val isAvailable: Boolean
 )
+
+typealias MonthlyWifiUsage = MonthlyNetworkUsage
 
 data class WifiSpeedSample(
     val downloadBytesPerSecond: Long,
@@ -63,19 +74,20 @@ class WifiUsageRepository(private val context: Context) {
     private val networkStatsManager =
         context.getSystemService(Context.NETWORK_STATS_SERVICE) as NetworkStatsManager
 
-    /**
-     * Uses Android's device-level Wi-Fi total and per-UID Wi-Fi summary for the same interval.
-     * Every UID with bytes is represented, including system/uninstalled UIDs. If Android's
-     * device and UID totals differ, the gap is placed in a System / unassigned row so the visible
-     * rows always add up exactly to the displayed total.
-     */
-    fun getWifiUsageReport(period: UsagePeriod): WifiUsageReport {
+    /** Uses device-level and per-UID summaries from one selected transport. */
+    fun getWifiUsageReport(period: UsagePeriod): WifiUsageReport =
+        getUsageReport(UsageNetwork.WIFI, period)
+
+    fun getUsageReport(network: UsageNetwork, period: UsagePeriod): NetworkUsageReport {
         val (start, end) = getTimeRange(period)
-        return getWifiUsageReport(start, end)
+        return getUsageReport(network, start, end)
     }
 
     /** Returns a report for one calendar month, using local calendar boundaries. */
-    fun getWifiUsageReportForMonth(monthStartMillis: Long): WifiUsageReport {
+    fun getWifiUsageReportForMonth(monthStartMillis: Long): WifiUsageReport =
+        getUsageReportForMonth(UsageNetwork.WIFI, monthStartMillis)
+
+    fun getUsageReportForMonth(network: UsageNetwork, monthStartMillis: Long): NetworkUsageReport {
         val start = Calendar.getInstance().apply {
             timeInMillis = monthStartMillis
             set(Calendar.DAY_OF_MONTH, 1)
@@ -87,13 +99,16 @@ class WifiUsageRepository(private val context: Context) {
         val end = (start.clone() as Calendar).apply { add(Calendar.MONTH, 1) }
         val now = System.currentTimeMillis()
         if (start.timeInMillis > now) {
-            return WifiUsageReport(0L, emptyList(), isAvailable = true, note = "No Wi-Fi usage is available for a future month.")
+            return NetworkUsageReport(0L, emptyList(), isAvailable = true, note = "No ${network.label} usage is available for a future month.")
         }
-        return getWifiUsageReport(start.timeInMillis, minOf(end.timeInMillis, now))
+        return getUsageReport(network, start.timeInMillis, minOf(end.timeInMillis, now))
     }
 
     /** Returns a report for one selected local calendar week. */
-    fun getWifiUsageReportForWeek(weekStartMillis: Long): WifiUsageReport {
+    fun getWifiUsageReportForWeek(weekStartMillis: Long): WifiUsageReport =
+        getUsageReportForWeek(UsageNetwork.WIFI, weekStartMillis)
+
+    fun getUsageReportForWeek(network: UsageNetwork, weekStartMillis: Long): NetworkUsageReport {
         val start = Calendar.getInstance().apply {
             timeInMillis = weekStartMillis
             set(Calendar.HOUR_OF_DAY, 0)
@@ -105,16 +120,19 @@ class WifiUsageRepository(private val context: Context) {
         val end = (start.clone() as Calendar).apply { add(Calendar.DAY_OF_MONTH, 7) }
         val now = System.currentTimeMillis()
         if (start.timeInMillis > now) {
-            return WifiUsageReport(0L, emptyList(), isAvailable = true, note = "No Wi-Fi usage is available for a future week.")
+            return NetworkUsageReport(0L, emptyList(), isAvailable = true, note = "No ${network.label} usage is available for a future week.")
         }
-        return getWifiUsageReport(start.timeInMillis, minOf(end.timeInMillis, now))
+        return getUsageReport(network, start.timeInMillis, minOf(end.timeInMillis, now))
     }
 
     /**
      * Loads month totals from the user's December 2025 phone-flash baseline through this month.
      * Android may not retain all older network buckets, so an unavailable result is preserved.
      */
-    fun getWifiUsageMonthHistorySincePhoneFlash(): List<MonthlyWifiUsage> {
+    fun getWifiUsageMonthHistorySincePhoneFlash(): List<MonthlyWifiUsage> =
+        getUsageMonthHistorySincePhoneFlash(UsageNetwork.WIFI)
+
+    fun getUsageMonthHistorySincePhoneFlash(network: UsageNetwork): List<MonthlyNetworkUsage> {
         val now = Calendar.getInstance()
         val firstMonth = Calendar.getInstance().apply {
             timeInMillis = now.timeInMillis
@@ -126,20 +144,26 @@ class WifiUsageRepository(private val context: Context) {
             set(Calendar.SECOND, 0)
             set(Calendar.MILLISECOND, 0)
         }
-        val result = mutableListOf<MonthlyWifiUsage>()
+        val result = mutableListOf<MonthlyNetworkUsage>()
         val cursor = firstMonth.clone() as Calendar
         while (cursor.timeInMillis <= now.timeInMillis) {
             val start = cursor.timeInMillis
             val next = (cursor.clone() as Calendar).apply { add(Calendar.MONTH, 1) }.timeInMillis
-            val report = getWifiUsageReport(start, minOf(next, now.timeInMillis))
-            result += MonthlyWifiUsage(start, report.totalBytes, report.isAvailable)
+            val report = getUsageReport(network, start, minOf(next, now.timeInMillis))
+            result += MonthlyNetworkUsage(start, report.totalBytes, report.isAvailable)
             cursor.add(Calendar.MONTH, 1)
         }
         return result
     }
 
     /** Returns a selected app/UID's monthly totals over the same phone-flash history window. */
-    fun getAppWifiUsageMonthHistorySincePhoneFlash(packageKey: String): List<MonthlyWifiUsage> {
+    fun getAppWifiUsageMonthHistorySincePhoneFlash(packageKey: String): List<MonthlyWifiUsage> =
+        getAppUsageMonthHistorySincePhoneFlash(UsageNetwork.WIFI, packageKey)
+
+    fun getAppUsageMonthHistorySincePhoneFlash(
+        network: UsageNetwork,
+        packageKey: String
+    ): List<MonthlyNetworkUsage> {
         val now = Calendar.getInstance()
         val cursor = Calendar.getInstance().apply {
             timeInMillis = now.timeInMillis
@@ -151,26 +175,34 @@ class WifiUsageRepository(private val context: Context) {
             set(Calendar.SECOND, 0)
             set(Calendar.MILLISECOND, 0)
         }
-        val result = mutableListOf<MonthlyWifiUsage>()
+        val result = mutableListOf<MonthlyNetworkUsage>()
         while (cursor.timeInMillis <= now.timeInMillis) {
             val start = cursor.timeInMillis
             val next = (cursor.clone() as Calendar).apply { add(Calendar.MONTH, 1) }.timeInMillis
-            val report = getWifiUsageReport(start, minOf(next, now.timeInMillis))
+            val report = getUsageReport(network, start, minOf(next, now.timeInMillis))
             val appBytes = report.rows.firstOrNull { it.packageName == packageKey }?.bytes ?: 0L
-            result += MonthlyWifiUsage(start, appBytes, report.isAvailable)
+            result += MonthlyNetworkUsage(start, appBytes, report.isAvailable)
             cursor.add(Calendar.MONTH, 1)
         }
         return result
     }
 
-    /** Returns Wi-Fi usage for an explicit interval, using the same reconciled device/UID totals. */
-    fun getWifiUsageReport(startTimeMillis: Long, endTimeMillis: Long): WifiUsageReport {
+    /** Returns Wi-Fi usage for compatibility with Wi-Fi-only widgets and tools. */
+    fun getWifiUsageReport(startTimeMillis: Long, endTimeMillis: Long): WifiUsageReport =
+        getUsageReport(UsageNetwork.WIFI, startTimeMillis, endTimeMillis)
+
+    /** Reads one transport's device and per-UID totals, then reconciles both sources consistently. */
+    fun getUsageReport(
+        network: UsageNetwork,
+        startTimeMillis: Long,
+        endTimeMillis: Long
+    ): NetworkUsageReport {
         if (startTimeMillis > endTimeMillis) {
-            return WifiUsageReport(
+            return NetworkUsageReport(
                 totalBytes = 0L,
                 rows = emptyList(),
                 isAvailable = false,
-                note = "The requested Wi-Fi usage interval is invalid."
+                note = "The requested ${network.label} usage interval is invalid."
             )
         }
         val start = startTimeMillis
@@ -178,7 +210,7 @@ class WifiUsageRepository(private val context: Context) {
 
         val deviceTotal = try {
             val bucket = networkStatsManager.querySummaryForDevice(
-                ConnectivityManager.TYPE_WIFI,
+                network.androidType,
                 null,
                 start,
                 end
@@ -190,23 +222,23 @@ class WifiUsageRepository(private val context: Context) {
 
         val stats = try {
             networkStatsManager.querySummary(
-                ConnectivityManager.TYPE_WIFI,
+                network.androidType,
                 null,
                 start,
                 end
             )
         } catch (_: Exception) {
-            return WifiUsageReport(
+            return NetworkUsageReport(
                 totalBytes = 0L,
                 rows = emptyList(),
                 isAvailable = false,
-                note = "Android could not read Wi-Fi usage. Check Usage Access permission and try again."
+                note = "Android could not read ${network.label} usage. Check Usage Access permission and try again."
             )
-        } ?: return WifiUsageReport(
+        } ?: return NetworkUsageReport(
             totalBytes = 0L,
             rows = emptyList(),
             isAvailable = false,
-            note = "Android did not provide Wi-Fi usage data for this period."
+            note = "Android did not provide ${network.label} usage data for this period."
         )
 
         val bytesByUid = mutableMapOf<Int, Long>()
@@ -225,11 +257,11 @@ class WifiUsageRepository(private val context: Context) {
                 }
             }
         } catch (_: Exception) {
-            return WifiUsageReport(
+            return NetworkUsageReport(
                 totalBytes = 0L,
                 rows = emptyList(),
                 isAvailable = false,
-                note = "Android returned incomplete Wi-Fi usage data. Refresh and try again."
+                note = "Android returned incomplete ${network.label} usage data. Refresh and try again."
             )
         } finally {
             stats.close()
@@ -300,7 +332,7 @@ class WifiUsageRepository(private val context: Context) {
         val sortedRows = rows.sortedByDescending { it.bytes }
         val notes = buildList {
             if (deviceTotal == null) {
-                add("Device-level total was unavailable; the total is the sum of Android's per-UID Wi-Fi data.")
+                add("Device-level total was unavailable; the total is the sum of Android's per-UID ${network.label} data.")
             } else if (deviceTotal != uidTotal) {
                 add("Android's device and per-UID totals differ. The larger total is shown, and System / unassigned reconciles any positive gap so all rows add up.")
             }
@@ -310,7 +342,7 @@ class WifiUsageRepository(private val context: Context) {
         }
         val note = notes.takeIf { it.isNotEmpty() }?.joinToString(" ")
 
-        return WifiUsageReport(
+        return NetworkUsageReport(
             totalBytes = total,
             rows = sortedRows,
             isAvailable = true,
@@ -318,11 +350,15 @@ class WifiUsageRepository(private val context: Context) {
         )
     }
 
+    /** Wi-Fi-only compatibility wrapper used by existing widgets. */
+    fun getWifiUsageForWeek(weekStartMillis: Long): List<DailyWifiUsage> =
+        getUsageForWeek(UsageNetwork.WIFI, weekStartMillis)
+
     /**
      * Reads one report per day for the requested local week. Android's retained network statistics
      * remain the source of truth; future days in the current week are returned as empty days.
      */
-    fun getWifiUsageForWeek(weekStartMillis: Long): List<DailyWifiUsage> {
+    fun getUsageForWeek(network: UsageNetwork, weekStartMillis: Long): List<DailyNetworkUsage> {
         val now = System.currentTimeMillis()
         val today = Calendar.getInstance().apply {
             timeInMillis = now
@@ -340,7 +376,7 @@ class WifiUsageRepository(private val context: Context) {
             set(Calendar.MILLISECOND, 0)
             set(Calendar.DAY_OF_WEEK, firstDayOfWeek)
         }
-        val result = mutableListOf<DailyWifiUsage>()
+        val result = mutableListOf<DailyNetworkUsage>()
 
         repeat(7) {
             val dayStart = dayCursor.timeInMillis
@@ -348,15 +384,15 @@ class WifiUsageRepository(private val context: Context) {
                 add(Calendar.DAY_OF_MONTH, 1)
             }.timeInMillis
             if (dayStart > todayStart) {
-                result += DailyWifiUsage(
+                result += DailyNetworkUsage(
                     dayStartMillis = dayStart,
-                    report = WifiUsageReport(0L, emptyList(), isAvailable = true)
+                    report = NetworkUsageReport(0L, emptyList(), isAvailable = true)
                 )
             } else {
                 val dayEnd = minOf(nextDay, now)
-                result += DailyWifiUsage(
+                result += DailyNetworkUsage(
                     dayStartMillis = dayStart,
-                    report = getWifiUsageReport(dayStart, dayEnd)
+                    report = getUsageReport(network, dayStart, dayEnd)
                 )
             }
             dayCursor.add(Calendar.DAY_OF_MONTH, 1)
@@ -364,15 +400,18 @@ class WifiUsageRepository(private val context: Context) {
         return result
     }
 
-    /** Reads the current local calendar week. */
-    fun getCurrentWeekWifiUsage(): List<DailyWifiUsage> {
+    /** Reads the current local calendar week for Wi-Fi. */
+    fun getCurrentWeekWifiUsage(): List<DailyWifiUsage> =
+        getCurrentWeekUsage(UsageNetwork.WIFI)
+
+    fun getCurrentWeekUsage(network: UsageNetwork): List<DailyNetworkUsage> {
         val now = Calendar.getInstance()
         now.set(Calendar.HOUR_OF_DAY, 0)
         now.set(Calendar.MINUTE, 0)
         now.set(Calendar.SECOND, 0)
         now.set(Calendar.MILLISECOND, 0)
         now.set(Calendar.DAY_OF_WEEK, now.firstDayOfWeek)
-        return getWifiUsageForWeek(now.timeInMillis)
+        return getUsageForWeek(network, now.timeInMillis)
     }
 
     /**

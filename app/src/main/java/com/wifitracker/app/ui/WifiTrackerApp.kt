@@ -27,12 +27,13 @@ import androidx.compose.ui.unit.dp
 import androidx.core.graphics.drawable.toBitmap
 import com.wifitracker.app.data.AppUsage
 import com.wifitracker.app.diagnostics.DebugLog
-import com.wifitracker.app.data.DailyWifiUsage
-import com.wifitracker.app.data.MonthlyWifiUsage
+import com.wifitracker.app.data.DailyNetworkUsage
+import com.wifitracker.app.data.MonthlyNetworkUsage
+import com.wifitracker.app.data.UsageNetwork
 import com.wifitracker.app.data.UsagePeriod
 import com.wifitracker.app.data.WifiSpeedSample
 import com.wifitracker.app.data.WifiUsageRepository
-import com.wifitracker.app.data.WifiUsageReport
+import com.wifitracker.app.data.NetworkUsageReport
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.withContext
@@ -63,13 +64,15 @@ fun WifiTrackerApp(
         )
     }
     var selectedPeriod by remember { mutableStateOf(defaultPeriod) }
+    var selectedNetwork by remember { mutableStateOf(UsageNetwork.WIFI) }
     var showSettings by remember { mutableStateOf(false) }
     var selectedApp by remember { mutableStateOf<AppUsage?>(null) }
+    var selectedAppNetwork by remember { mutableStateOf(UsageNetwork.WIFI) }
     var selectedDayStart by remember { mutableStateOf(startOfTodayMillis()) }
     var selectedWeekStartMillis by remember { mutableStateOf(startOfWeekMillis()) }
     var selectedMonthStart by remember { mutableStateOf(startOfMonthMillis()) }
-    var dailyUsage by remember { mutableStateOf(emptyList<DailyWifiUsage>()) }
-    var monthlyUsage by remember { mutableStateOf(emptyList<MonthlyWifiUsage>()) }
+    var dailyUsage by remember { mutableStateOf(emptyList<DailyNetworkUsage>()) }
+    var monthlyUsage by remember { mutableStateOf(emptyList<MonthlyNetworkUsage>()) }
     var isLoadingDailyUsage by remember { mutableStateOf(false) }
     var isLoadingMonthlyUsage by remember { mutableStateOf(false) }
     var speedSample by remember {
@@ -84,7 +87,8 @@ fun WifiTrackerApp(
     }
     var currentSsid by remember { mutableStateOf("Not connected") }
     var signalStrength by remember { mutableStateOf(0) }
-    var usageReport by remember { mutableStateOf<WifiUsageReport?>(null) }
+    var usageReport by remember { mutableStateOf<NetworkUsageReport?>(null) }
+    var usageReportNetwork by remember { mutableStateOf<UsageNetwork?>(null) }
     var usageReportPeriod by remember { mutableStateOf<UsagePeriod?>(null) }
     var usageReportMonthStart by remember { mutableStateOf<Long?>(null) }
     var usageReportWeekStart by remember { mutableStateOf<Long?>(null) }
@@ -94,40 +98,44 @@ fun WifiTrackerApp(
         .firstOrNull { it.dayStartMillis == selectedDayStart }
         ?.report
     val displayedUsageReport = usageReport.takeIf {
+        usageReportNetwork == selectedNetwork &&
         usageReportPeriod == selectedPeriod &&
             (selectedPeriod != UsagePeriod.MONTH || usageReportMonthStart == selectedMonthStart) &&
             (selectedPeriod != UsagePeriod.WEEK || usageReportWeekStart == selectedWeekStartMillis)
     }
 
     suspend fun refreshUsage(
+        network: UsageNetwork,
         period: UsagePeriod,
         monthStartMillis: Long = selectedMonthStart,
         weekStartMillis: Long = selectedWeekStartMillis
     ) {
         isRefreshing = true
-        DebugLog.record("usage_refresh.started period=${period.name.lowercase()}", screen = "main")
+        DebugLog.record("usage_refresh.started network=${network.name.lowercase()} period=${period.name.lowercase()}", screen = "main")
         try {
             usageReport = withContext(Dispatchers.IO) {
                 when (period) {
-                    UsagePeriod.TODAY -> repository.getWifiUsageReport(period)
-                    UsagePeriod.WEEK -> repository.getWifiUsageReportForWeek(weekStartMillis)
-                    UsagePeriod.MONTH -> repository.getWifiUsageReportForMonth(monthStartMillis)
+                    UsagePeriod.TODAY -> repository.getUsageReport(network, period)
+                    UsagePeriod.WEEK -> repository.getUsageReportForWeek(network, weekStartMillis)
+                    UsagePeriod.MONTH -> repository.getUsageReportForMonth(network, monthStartMillis)
                 }
             }
+            usageReportNetwork = network
             usageReportPeriod = period
             usageReportMonthStart = if (period == UsagePeriod.MONTH) monthStartMillis else null
             usageReportWeekStart = if (period == UsagePeriod.WEEK) weekStartMillis else null
-            DebugLog.record("usage_refresh.completed period=${period.name.lowercase()}", screen = "main")
+            DebugLog.record("usage_refresh.completed network=${network.name.lowercase()} period=${period.name.lowercase()}", screen = "main")
         } catch (cancelled: CancellationException) {
             throw cancelled
         } catch (error: Exception) {
             DebugLog.recordError("usage_refresh", error, screen = "main")
-            usageReport = WifiUsageReport(
+            usageReport = NetworkUsageReport(
                 totalBytes = 0L,
                 rows = emptyList(),
                 isAvailable = false,
-                note = "Could not load Wi-Fi usage. Please refresh and try again."
+                note = "Could not load ${network.label} usage. Please refresh and try again."
             )
+            usageReportNetwork = network
             usageReportPeriod = period
             usageReportMonthStart = if (period == UsagePeriod.MONTH) monthStartMillis else null
             usageReportWeekStart = if (period == UsagePeriod.WEEK) weekStartMillis else null
@@ -170,14 +178,14 @@ fun WifiTrackerApp(
     }
 
     // The week view is daily; month history starts from the December 2025 phone-flash baseline.
-    LaunchedEffect(hasUsageAccess, isAppInForeground, selectedPeriod, manualRefreshRequest) {
+    LaunchedEffect(hasUsageAccess, isAppInForeground, selectedNetwork, selectedPeriod, manualRefreshRequest) {
         if (!hasUsageAccess || !isAppInForeground || selectedPeriod != UsagePeriod.MONTH) {
             monthlyUsage = emptyList()
             return@LaunchedEffect
         }
         isLoadingMonthlyUsage = true
         monthlyUsage = try {
-            withContext(Dispatchers.IO) { repository.getWifiUsageMonthHistorySincePhoneFlash() }
+            withContext(Dispatchers.IO) { repository.getUsageMonthHistorySincePhoneFlash(selectedNetwork) }
         } catch (cancelled: CancellationException) {
             throw cancelled
         } catch (error: Exception) {
@@ -192,6 +200,7 @@ fun WifiTrackerApp(
     LaunchedEffect(
         hasUsageAccess,
         isAppInForeground,
+        selectedNetwork,
         selectedPeriod,
         selectedMonthStart,
         selectedWeekStartMillis,
@@ -208,7 +217,7 @@ fun WifiTrackerApp(
                 isLoadingDailyUsage = true
                 try {
                     val selectedWeek = withContext(Dispatchers.IO) {
-                        repository.getWifiUsageForWeek(selectedWeekStartMillis)
+                        repository.getUsageForWeek(selectedNetwork, selectedWeekStartMillis)
                     }
                     dailyUsage = selectedWeek
                     if (dailyUsage.none { it.dayStartMillis == selectedDayStart }) {
@@ -227,7 +236,7 @@ fun WifiTrackerApp(
                     isLoadingDailyUsage = false
                 }
             }
-            refreshUsage(selectedPeriod, selectedMonthStart, selectedWeekStartMillis)
+            refreshUsage(selectedNetwork, selectedPeriod, selectedMonthStart, selectedWeekStartMillis)
             delay(60_000)
         }
     }
@@ -247,7 +256,7 @@ fun WifiTrackerApp(
             TopAppBar(
                 title = {
                     Text(
-                        selectedApp?.appName ?: if (showSettings) "Settings & Network Tools" else "Wifi Tracker",
+                        selectedApp?.appName ?: if (showSettings) "Settings & Network Tools" else "Network Usage Tracker",
                         fontWeight = FontWeight.Bold
                     )
                 },
@@ -293,6 +302,7 @@ fun WifiTrackerApp(
         if (selectedApp != null) {
             AppUsageHistoryScreen(
                 app = selectedApp!!,
+                network = selectedAppNetwork,
                 initialDayStart = selectedDayStart,
                 initialWeekStartMillis = selectedWeekStartMillis,
                 initialMonthStart = selectedMonthStart,
@@ -339,6 +349,18 @@ fun WifiTrackerApp(
                 }
 
                 item {
+                    NetworkSelector(
+                        selected = selectedNetwork,
+                        onSelect = { network ->
+                            DebugLog.record("usage_network.changed network=${network.name.lowercase()}", screen = "main")
+                            dailyUsage = emptyList()
+                            monthlyUsage = emptyList()
+                            selectedNetwork = network
+                        }
+                    )
+                }
+
+                item {
                     PeriodSelector(
                         selected = selectedPeriod,
                         onSelect = { period ->
@@ -354,6 +376,7 @@ fun WifiTrackerApp(
 
                 item {
                     TotalUsageCard(
+                        network = selectedNetwork,
                         period = selectedPeriod,
                         report = displayedUsageReport,
                         isLoading = isRefreshing || isLoadingDailyUsage,
@@ -364,26 +387,28 @@ fun WifiTrackerApp(
 
                 if (selectedPeriod == UsagePeriod.MONTH) {
                     item {
-                        MonthlyWifiUsageChart(
+                        MonthlyNetworkUsageChart(
                             monthlyUsage = monthlyUsage,
+                            network = selectedNetwork,
                             selectedMonthStart = selectedMonthStart,
                             isLoading = isLoadingMonthlyUsage,
                             onSelectMonth = {
                                 DebugLog.record("history.month.selected", screen = "main")
                                 selectedMonthStart = it
-                            }
+                            },
+                            title = "Monthly ${selectedNetwork.label} history"
                         )
                     }
                     item {
                         Text(
-                            text = "History starts in December 2025, when this phone was flashed. Each month depends on Android's retained network buckets; records the system has discarded cannot be recovered.",
+                            text = "History starts in December 2025, when this phone was flashed. Android may not retain every older ${selectedNetwork.label} record, and discarded history cannot be recovered.",
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
                     }
                     item {
                         Text(
-                            text = "Apps and system usage · Wi-Fi only · ${formatMonth(selectedMonthStart)}",
+                            text = "Apps and system usage · ${selectedNetwork.label} · ${formatMonth(selectedMonthStart)}",
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
@@ -392,7 +417,7 @@ fun WifiTrackerApp(
                     if (monthReport == null || !monthReport.isAvailable) {
                         item {
                             Text(
-                                text = monthReport?.note ?: "Loading monthly Wi-Fi history…",
+                                text = monthReport?.note ?: "Loading monthly ${selectedNetwork.label} history…",
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                                 modifier = Modifier.padding(vertical = 12.dp)
                             )
@@ -406,7 +431,8 @@ fun WifiTrackerApp(
                                     bytes = app.bytes,
                                     iconPackageNames = app.iconPackageNames,
                                     onClick = {
-                                        DebugLog.record("app_history.opened", screen = "main")
+                                        DebugLog.record("app_history.opened network=${selectedNetwork.name.lowercase()}", screen = "main")
+                                        selectedAppNetwork = selectedNetwork
                                         selectedApp = app
                                     }
                                 )
@@ -414,7 +440,7 @@ fun WifiTrackerApp(
                         } else {
                             item {
                                 Text(
-                                    monthReport.note ?: "Android reported no Wi-Fi usage for this month.",
+                                    monthReport.note ?: "Android reported no ${selectedNetwork.label} usage for this month.",
                                     color = MaterialTheme.colorScheme.onSurfaceVariant
                                 )
                             }
@@ -422,8 +448,9 @@ fun WifiTrackerApp(
                     }
                 } else {
                     item {
-                        DailyWifiUsageChart(
+                        DailyNetworkUsageChart(
                             dailyUsage = dailyUsage,
+                            network = selectedNetwork,
                             selectedDayStart = selectedDayStart,
                             isLoading = isLoadingDailyUsage,
                             onSelectDay = { selectedDayStart = it },
@@ -471,12 +498,12 @@ fun WifiTrackerApp(
                             },
                             minimumSelectableDayStartMillis = if (selectedPeriod == UsagePeriod.TODAY)
                                 earliestDayStartMillis() else null,
-                            title = "Daily Wi-Fi usage"
+                            title = "Daily ${selectedNetwork.label} usage"
                         )
                     }
                     item {
                         Text(
-                            text = "Wi-Fi usage on ${formatDay(selectedDayStart)}",
+                            text = "${selectedNetwork.label} usage on ${formatDay(selectedDayStart)}",
                             style = MaterialTheme.typography.titleMedium,
                             fontWeight = FontWeight.SemiBold,
                             modifier = Modifier.padding(top = 4.dp)
@@ -486,8 +513,8 @@ fun WifiTrackerApp(
                     if (selectedDayReport == null || !selectedDayReport.isAvailable) {
                         item {
                             Text(
-                                text = if (isLoadingDailyUsage) "Loading daily Wi-Fi history…" else
-                                    selectedDayReport?.note ?: "Daily usage is not available yet.",
+                                text = if (isLoadingDailyUsage) "Loading daily ${selectedNetwork.label} history…" else
+                                    selectedDayReport?.note ?: "Daily ${selectedNetwork.label} history is not available yet.",
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                                 modifier = Modifier.padding(vertical = 12.dp)
                             )
@@ -495,7 +522,7 @@ fun WifiTrackerApp(
                     } else if (selectedDayReport.rows.isEmpty()) {
                         item {
                             Text(
-                                text = selectedDayReport.note ?: "Android reported no Wi-Fi usage on this date.",
+                                text = selectedDayReport.note ?: "Android reported no ${selectedNetwork.label} usage on this date.",
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                                 modifier = Modifier.padding(vertical = 12.dp)
                             )
@@ -509,7 +536,7 @@ fun WifiTrackerApp(
                         }
                         item {
                             Text(
-                                text = "Apps and system usage · Wi-Fi only · tap an app for its weekly history",
+                                text = "Apps and system usage · ${selectedNetwork.label} · tap an app for its history",
                                 style = MaterialTheme.typography.bodySmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant
                             )
@@ -520,7 +547,8 @@ fun WifiTrackerApp(
                                 bytes = app.bytes,
                                 iconPackageNames = app.iconPackageNames,
                                 onClick = {
-                                    DebugLog.record("app_history.opened", screen = "main")
+                                    DebugLog.record("app_history.opened network=${selectedNetwork.name.lowercase()}", screen = "main")
+                                    selectedAppNetwork = selectedNetwork
                                     selectedApp = app
                                 }
                             )
@@ -562,7 +590,7 @@ fun PermissionScreen(
         )
         Spacer(modifier = Modifier.height(12.dp))
         Text(
-            text = "To show past WiFi usage and which apps use the most data, please grant Usage Access permission.\n\nThis is required by Android for any app that reads network statistics.",
+            text = "To show past Wi-Fi and mobile-data usage and which apps use the most data, please grant Usage Access permission.\n\nThis is required by Android for any app that reads network statistics.",
             style = MaterialTheme.typography.bodyLarge,
             color = MaterialTheme.colorScheme.onSurfaceVariant
         )
@@ -590,6 +618,13 @@ fun LiveSpeedCard(
         )
     ) {
         Column(modifier = Modifier.padding(20.dp)) {
+            Text(
+                text = "WI-FI ONLY · LIVE STATUS AND SPEED",
+                style = MaterialTheme.typography.labelSmall,
+                fontWeight = FontWeight.Bold,
+                color = MaterialTheme.colorScheme.onPrimaryContainer.copy(alpha = 0.8f)
+            )
+            Spacer(modifier = Modifier.height(8.dp))
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Icon(
                     imageVector = Icons.Default.Wifi,
@@ -660,6 +695,33 @@ fun SpeedItem(
 }
 
 @Composable
+fun NetworkSelector(
+    selected: UsageNetwork,
+    onSelect: (UsageNetwork) -> Unit
+) {
+    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+        Text(
+            text = "Usage source",
+            style = MaterialTheme.typography.labelLarge,
+            color = MaterialTheme.colorScheme.onSurfaceVariant
+        )
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            UsageNetwork.entries.forEach { network ->
+                FilterChip(
+                    selected = selected == network,
+                    onClick = { onSelect(network) },
+                    label = { Text(network.label) },
+                    modifier = Modifier.weight(1f)
+                )
+            }
+        }
+    }
+}
+
+@Composable
 fun PeriodSelector(
     selected: UsagePeriod,
     onSelect: (UsagePeriod) -> Unit
@@ -685,8 +747,9 @@ fun PeriodSelector(
 
 @Composable
 fun TotalUsageCard(
+    network: UsageNetwork,
     period: UsagePeriod,
-    report: WifiUsageReport?,
+    report: NetworkUsageReport?,
     isLoading: Boolean,
     weekStartMillis: Long = startOfWeekMillis(),
     monthStartMillis: Long = startOfMonthMillis()
@@ -703,9 +766,9 @@ fun TotalUsageCard(
         ) {
             Text(
                 text = when (period) {
-                    UsagePeriod.TODAY -> "Today's Wi-Fi Usage"
-                    UsagePeriod.WEEK -> "Wi-Fi Usage · ${formatWeekRange(weekStartMillis)}"
-                    UsagePeriod.MONTH -> "${formatMonth(monthStartMillis)} Wi-Fi Usage"
+                    UsagePeriod.TODAY -> "Today's ${network.label} usage"
+                    UsagePeriod.WEEK -> "${network.label} usage · ${formatWeekRange(weekStartMillis)}"
+                    UsagePeriod.MONTH -> "${formatMonth(monthStartMillis)} ${network.label} usage"
                 },
                 style = MaterialTheme.typography.titleMedium,
                 color = MaterialTheme.colorScheme.onSurfaceVariant
